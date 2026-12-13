@@ -14,7 +14,10 @@
 // and state, failures; a click opens it: the plan delta, the task's files (in
 // Preview), the agent working on it or its FAIL-<id> tab, and the buttons its
 // state allows. A command that fails shows its error output under the row.
-// Footer: whether `aq run` serves the project (Start: `aq ensure`); free space
+// Header: for the project you're in, a mode switch (attended / unattended; the
+// way to unattended takes a second click), an auto_merge switch and a max-hours
+// box, each an `aq set`, and a mark when unattended mode stopped itself.
+// Footer: whether `aq run` serves the project (Start: `aq ensure --start`); free space
 // per machine and volume (this one's `diskwatch check --json`, each worker
 // machine's through `exec(…, { on })`, machines from `hc machine ls`); open, the
 // agent folders' sizes (`--usage`, runs du: read only while the footer is open);
@@ -104,6 +107,11 @@ export default class Queue extends View {
     this.footerOpen = false;
     this.clean = {}; // machine -> { list, armed } after the first Clean click
     this.footerMsg = null;
+    this.unattendedArmed = false; // the first click on attended -> unattended; the second switches
+    this.headerMsg = null; // a header switch's error output, under the header
+    this.maxHoursInput = InputState.new({ placeholder: "off" });
+    this.maxHoursInput.on("submit", (_e, cx) => this.submitMaxHours(cx));
+    this.maxHoursSynced = ""; // the project's value the input last took
     this.runningBusy = false; // refreshRunning's check is in flight
     this.kick = null; // wakes the watch loop when the watched folders change
     this.findHere(cx);
@@ -139,6 +147,8 @@ export default class Queue extends View {
       if (this.hereFrom !== from) return;
       const here = fix((r?.stdout ?? "").trim() || from).replace(/\/+$/, "") || null;
       if (here === this.here) return;
+      this.unattendedArmed = false;
+      this.headerMsg = null;
       this.here = here === home() ? null : here;
       this.reload();
       cx.notify();
@@ -186,7 +196,18 @@ export default class Queue extends View {
       next[folder] = data ? { queue: true, data, checkedAt: Date.now() } : { queue: true, error: errText(r, "aq status failed") };
     }));
     this.projects = next;
+    this.syncMaxHours();
     cx.notify();
+  }
+
+  // The max-hours box shows the project's value; it takes a new one only when
+  // the project's changed, so a half-typed number stays.
+  syncMaxHours() {
+    const v = this.projects[this.here]?.data?.project?.unattended_max_hours;
+    const text = v == null ? "" : String(v);
+    if (text === this.maxHoursSynced) return;
+    this.maxHoursSynced = text;
+    this.maxHoursInput.set_value(text);
   }
 
   async loadMachines() {
@@ -237,9 +258,43 @@ export default class Queue extends View {
     cx.notify();
   }
 
+  // `aq set <key> <value>` from the header; the error output shows under the
+  // header. The project is read again at once, not at the next 30s.
+  setOption(folder, args, cx) {
+    this.unattendedArmed = false;
+    this.headerMsg = null;
+    cx.spawn(async (cx) => {
+      const r = await aq(folder, args, { timeout: 60000 }).catch((e) => ({ code: -1, stderr: String(e) }));
+      if (r?.code !== 0) this.headerMsg = errText(r, "aq set failed");
+      await this.load(cx);
+    });
+    cx.notify();
+  }
+
+  // attended -> unattended takes two clicks (the first only asks); back takes one.
+  toggleMode(folder, queueMode, cx) {
+    if (queueMode === "unattended") return this.setOption(folder, ["set", "mode", "attended"], cx);
+    if (!this.unattendedArmed) { this.unattendedArmed = true; this.headerMsg = null; return cx.notify(); }
+    this.setOption(folder, ["set", "mode", "unattended"], cx);
+  }
+
+  toggleAutoMerge(folder, on, cx) {
+    this.setOption(folder, ["set", "auto_merge", on ? "off" : "on"], cx);
+  }
+
+  // Enter in the max-hours box: a positive number sets the limit, empty clears it.
+  submitMaxHours(cx) {
+    const folder = this.here, text = this.maxHoursInput.value().trim();
+    if (!folder || !this.projects[folder]?.queue) return;
+    if (text === "") return this.setOption(folder, ["set", "unattended_max_hours", "off"], cx);
+    const n = Number(text);
+    if (!Number.isFinite(n) || n <= 0) { this.headerMsg = "Max hours must be a positive number (empty to clear)"; return cx.notify(); }
+    this.setOption(folder, ["set", "unattended_max_hours", String(n)], cx);
+  }
+
   startQueue(folder, cx) {
     cx.spawn(async (cx) => {
-      const r = await aq(folder, ["ensure"]).catch((e) => ({ code: -1, stderr: String(e) }));
+      const r = await aq(folder, ["ensure", "--start"]).catch((e) => ({ code: -1, stderr: String(e) }));
       this.footerMsg = r?.code === 0 ? null : errText(r, "aq ensure failed");
       await this.load(cx);
     });
@@ -322,7 +377,11 @@ export default class Queue extends View {
     const groups = Object.fromEntries(GROUPS.map(([k]) => [k, []]));
     for (const r of rows) groups[groupOf(r.task, r.project)].push(r);
     const errorsShown = shownFolders.filter((f) => this.projects[f]?.error);
-    const modes = [...new Set(shownFolders.map((f) => this.projects[f]?.data?.project?.["mode"]).filter(Boolean))];
+    // The header's switches: the project you're in, when it has a queue.
+    const headP = hereP?.data?.project ?? null;
+    const queueMode = headP?.mode === "unattended" ? "unattended" : "attended";
+    const stopped = headP?.unattended_stopped ?? null;
+    const stoppedWhy = stopped == null ? "" : typeof stopped === "string" ? stopped : (stopped.reason ?? JSON.stringify(stopped));
 
     // The lowest free space over every machine and volume.
     const vols = Object.values(this.disk).flatMap((d) => d.volumes ?? []);
@@ -444,12 +503,24 @@ export default class Queue extends View {
     const noQueue = showHere && hereP && !hereP.queue;
     const counts = GROUPS.filter(([k]) => k !== "done" && groups[k].length).map(([k, label]) => `${groups[k].length} ${label.toLowerCase()}`);
     return v_flex().size_full().min_h(0).rounded(10).overflow_hidden().bg(t.background).border_1().border_color(t.border).text_color(t.foreground).text_size(13)
-      .child(h_flex().h(42).flex_none().px(14).gap(6).items_center().border_b(1).border_color(t.border)
-        .child(div().font_semibold().child("Queue"))
-        .children(counts.map((c) => badge(c)))
-        .child(div().flex_1())
-        .when(Boolean(worst), (el) => el.child(div().flex_none().text_size(10.5).text_color(levelColor(worst.level)).child(`${Math.round(worst.free_gib)} GiB`)))
-        .children(modes.map((m) => badge(m, m === "unattended" ? t.ansi3 : t.muted))))
+      .child(v_flex().flex_none().border_b(1).border_color(t.border)
+        .child(h_flex().h(42).flex_none().px(14).gap(6).items_center()
+          .child(div().font_semibold().child("Queue"))
+          .children(counts.map((c) => badge(c)))
+          .child(div().flex_1())
+          .when(Boolean(worst), (el) => el.child(div().flex_none().text_size(10.5).text_color(levelColor(worst.level)).child(`${Math.round(worst.free_gib)} GiB`))))
+        .when(Boolean(headP), (el) => el.child(h_flex().flex_wrap().gap(6).px(14).pb(8).items_center()
+          .child(button("mode-toggle", `mode: ${queueMode}`, (cx) => this.toggleMode(this.here, queueMode, cx),
+            queueMode === "unattended" || this.unattendedArmed ? t.ansi3 : null))
+          .child(button("auto-merge-toggle", `auto_merge: ${headP.auto_merge ? "on" : "off"}`, (cx) => this.toggleAutoMerge(this.here, Boolean(headP.auto_merge), cx)))
+          .child(h_flex().gap(4).items_center().text_size(10.5).text_color(t.dim).child("max hours")
+            .child(Input.new(this.maxHoursInput).w(48).h(22).px(6).rounded(5).bg(t.raised).text_size(11.5).text_color(t.foreground)))
+          .when(stopped != null, (el) => el.child(div().id("unattended-stopped").tooltip(stoppedWhy).child(badge("⚠ stopped", t.ansi3))))))
+        .when(this.unattendedArmed, (el) => el.child(h_flex().gap(6).mx(14).mb(8).px(8).py(5).items_center().rounded(6).bg(t.ansi3 + "1f")
+          .child(div().flex_1().text_size(11.5).line_height("16px").text_color(t.ansi3).whitespace_normal().child("Unattended: proposed tasks will be approved automatically. Click mode again to confirm."))
+          .child(button("unattended-cancel", "Cancel", () => { this.unattendedArmed = false; }))))
+        .when(Boolean(this.headerMsg), (el) => el.child(div().mx(14).mb(8).px(8).py(5).rounded(6).bg(t.ansi1 + "1f").text_size(11.5)
+          .line_height("16px").text_color(t.ansi1).whitespace_normal().child(this.headerMsg))))
       .child(h_flex().flex_wrap().min_h(30).gap(2).px(8).pt(5).items_center().text_size(11.5)
         .when(Boolean(this.here), (el) => el.child(tab("here", this.name(this.here), showHere, () => this.setMode("here"))))
         .child(tab("all", "All", !showHere, () => this.setMode("all"))))
