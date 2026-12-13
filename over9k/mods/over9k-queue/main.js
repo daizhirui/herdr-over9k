@@ -97,9 +97,11 @@ export default class Queue extends View {
     this.footerOpen = false;
     this.clean = {}; // machine -> { list, armed } after the first Clean click
     this.footerMsg = null;
+    this.runningBusy = false; // refreshRunning's check is in flight
     this.kick = null; // wakes the watch loop when the watched folders change
     this.findHere(cx);
     cx.timer.every(1000, (cx) => this.findHere(cx));
+    cx.timer.every(5000, (cx) => cx.spawn(async (cx) => this.refreshRunning(cx)));
     cx.timer.every(60000, (cx) => cx.spawn(async (cx) => this.loadDisk(cx, false)));
     cx.spawn(async (cx) => { await this.loadMachines(); await this.loadDisk(cx, false); });
     // Refresh whenever a task, result or review file changes (and every 30s).
@@ -123,7 +125,7 @@ export default class Queue extends View {
     const f = focused(), s = spaces().find((x) => x.active);
     if (s?.machine) { if (this.here !== null) { this.here = null; this.hereFrom = null; this.reload(); } return; }
     const from = (f?.cwd || s?.folder || home()).replace(/\/+$/, "");
-    if (from === this.hereFrom) return;
+    if (from === this.hereFrom) { if (this.here) cx.notify(); return; } // redraw: the "Ns ago" grows
     this.hereFrom = from;
     cx.spawn(async (cx) => {
       const r = await exec("sh", ["-c", 'c=$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null); case "$c" in */.git) echo "${c%/.git}" ;; *) git -C "$1" rev-parse --show-toplevel 2>/dev/null || echo "$1" ;; esac', "sh", from]).catch(() => null);
@@ -137,6 +139,26 @@ export default class Queue extends View {
   }
 
   reload() { this.kick?.(); }
+
+  // Whether `aq run` is running, checked on its own every 5s (stopping it
+  // changes no file, so the 30s load would show it stale). Writes the value the
+  // footer reads and when it was checked; a failed or timed-out check changes nothing.
+  async refreshRunning(cx) {
+    const folder = this.here;
+    if (!folder || checking() || this.runningBusy || !this.projects[folder]?.data?.project) return;
+    this.runningBusy = true;
+    try {
+      const r = await aq(folder, ["status", "--json"], { timeout: 20000 }).catch(() => null);
+      const running = r?.code === 0 ? parse(r.stdout)?.project?.running : undefined;
+      const p = this.projects[folder]; // load() may have replaced it
+      if (this.here !== folder || !p?.data?.project || typeof running !== "boolean") return;
+      p.data.project.running = running;
+      p.checkedAt = Date.now();
+      cx.notify();
+    } finally {
+      this.runningBusy = false;
+    }
+  }
 
   // The projects read: the one you're in and the sidebar's pinned ones.
   folders() {
@@ -154,7 +176,7 @@ export default class Queue extends View {
       if (cfg == null) { next[folder] = { queue: false }; return; }
       const r = await aq(folder, ["status", "--json"]).catch((e) => ({ code: -1, stderr: String(e) }));
       const data = r?.code === 0 ? parse(r.stdout) : null;
-      next[folder] = data ? { queue: true, data } : { queue: true, error: errText(r, "aq status failed") };
+      next[folder] = data ? { queue: true, data, checkedAt: Date.now() } : { queue: true, error: errText(r, "aq status failed") };
     }));
     this.projects = next;
     cx.notify();
@@ -405,7 +427,7 @@ export default class Queue extends View {
             cx.notify();
           })
           .child(svg(`mods/workspace-chrome/chevron-${this.footerOpen ? "down" : "right"}.svg`).size(11).flex_none().text_color(t.dim))
-          .child(div().flex_1().text_size(11.5).text_color(t.muted).child(proj ? (proj.running ? "aq run is running" : "aq run is not running") : "Queue and disks"))
+          .child(div().flex_1().text_size(11.5).text_color(t.muted).child(proj ? `aq run is ${proj.running ? "running" : "not running"}${hereP.checkedAt ? ` · ${Math.max(0, Math.floor((Date.now() - hereP.checkedAt) / 1000))}s ago` : ""}` : "Queue and disks"))
           .when(Boolean(proj) && !proj.running, (el) => el.child(button("aq-ensure", "Start", (cx) => this.startQueue(this.here, cx), t.accent))))
         .when(Boolean(this.footerMsg), (el) => el.child(div().text_size(11).text_color(t.ansi1).whitespace_normal().child(this.footerMsg)))
         .when(this.footerOpen && Boolean(qf), (el) => el.child(v_flex().id("footer-body").max_h(260).overflow_y_scrollbar()
