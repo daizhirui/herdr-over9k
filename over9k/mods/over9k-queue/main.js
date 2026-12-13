@@ -57,9 +57,15 @@ const errText = (r, fallback) => ((r?.stderr ?? "").trim() || (r?.stdout ?? "").
 const GROUPS = [
   ["need", "Needs you"], ["active", "In progress"], ["draft", "Drafts"], ["done", "Done"],
 ];
-function groupOf(task, project) {
+// A verified task whose merge conflicted waits for you even with auto_merge on,
+// until a resolve card exists (resolved_by, or a task that resolves it and
+// isn't over yet): then design has written it and the task stays where it was.
+const isOver = (task) => task.status === "merged" || task.status === "dropped";
+function groupOf(task, project, tasks = []) {
   const s = task.status;
   if (s === "proposed" || s === "proposed-drop" || s === "failed") return "need";
+  if (s === "verified" && task.role !== "exp" && task.merge_conflict && !task.resolved_by
+    && !tasks.some((x) => x.resolves === task.id && !isOver(x))) return "need";
   if (s === "verified") return task.role === "exp" ? "done" : project?.auto_merge ? "active" : "need";
   if (s === "reviewed" && task.role === "review") return "done";
   if (s === "draft" || s === "rejected") return "draft";
@@ -72,6 +78,12 @@ function agentOf(task) {
   const by = { running: ["worker"], rework: ["worker"], submitted: ["review_verifier", "reviewer"], reviewed: ["impl_verifier"], verified: ["analyst"] }[task.status] ?? [];
   for (const k of by) if (task[k]) return { field: k, terminal: task[k] };
   return null;
+}
+// The card that resolves a merge conflict: resolved_by first, else a task of
+// the same project whose resolves is this id (not a dropped one).
+function resolverOf(task, tasks) {
+  if (task.resolved_by) return tasks.find((x) => x.id === task.resolved_by) ?? { id: task.resolved_by };
+  return tasks.find((x) => x.resolves === task.id && x.status !== "dropped") ?? null;
 }
 const FAIL = "FAIL-"; // aq names a failed worker's tab FAIL-<id>
 const FILE_LABELS = { card: "Card", result: "Result", review: "Review", verify: "Finding check", verification: "Acceptance", analysis: "Analysis" };
@@ -373,9 +385,9 @@ export default class Queue extends View {
     const showHere = this.mode === "here" && Boolean(this.here);
     // All: pinned projects with a queue, and the one you're in.
     const shownFolders = showHere ? [this.here] : Object.keys(this.projects).filter((f) => this.projects[f].queue);
-    const rows = shownFolders.flatMap((f) => (this.projects[f]?.data?.tasks ?? []).map((task) => ({ task, folder: f, project: this.projects[f].data.project })));
+    const rows = shownFolders.flatMap((f) => (this.projects[f]?.data?.tasks ?? []).map((task, _i, all) => ({ task, folder: f, project: this.projects[f].data.project, tasks: all })));
     const groups = Object.fromEntries(GROUPS.map(([k]) => [k, []]));
-    for (const r of rows) groups[groupOf(r.task, r.project)].push(r);
+    for (const r of rows) groups[groupOf(r.task, r.project, r.tasks)].push(r);
     const errorsShown = shownFolders.filter((f) => this.projects[f]?.error);
     // The header's switches: the project you're in, when it has a queue.
     const headP = hereP?.data?.project ?? null;
@@ -413,18 +425,22 @@ export default class Queue extends View {
         button(`drop-${id}`, "Drop", (cx) => this.act(folder, id, ["approve", id], cx), t.ansi1),
         button(`undrop-${id}`, "Keep the task", (cx) => this.act(folder, id, ["reject", id], cx)),
       ];
-      if (task.status === "verified" && task.role === "impl" && !project?.auto_merge) return [
+      if (task.status === "verified" && task.role === "impl" && !project?.auto_merge && !task.merge_conflict) return [
         button(`keep-${id}`, "Keep", (cx) => this.act(folder, id, ["keep", id], cx), t.accent),
       ];
       return [];
     };
 
     const row = (r) => {
-      const { task, folder } = r, key = `${folder}|${task.id}`, opened = this.open === key;
+      const { task, folder, tasks } = r, key = `${folder}|${task.id}`, opened = this.open === key;
       const agent = agentOf(task), fail = task.status === "failed" ? this.failTab(task.id) : null;
       const repo = task.repo && task.repo.replace(/\/+$/, "") !== folder ? task.repo.split("/").pop() : null;
       const err = this.errors[key], acts = opened ? buttons(r) : [];
       const files = Object.entries(task.files ?? {});
+      const conflict = Boolean(task.merge_conflict) && !isOver(task);
+      const conflictFiles = Array.isArray(task.conflict_files) ? task.conflict_files : [];
+      const resolver = conflict ? resolverOf(task, tasks) : null;
+      const resolverCard = resolver?.files?.card;
       return v_flex().id(`row-${key}`).rounded(8).when(opened, (el) => el.bg(t.raised))
         .child(h_flex().id(`head-${key}`).min_h(28).px(8).gap(7).items_center().rounded(8).cursor_pointer()
           .hover((s) => s.bg(t.hover))
@@ -435,11 +451,20 @@ export default class Queue extends View {
           .when(Boolean(agent) && !opened, (el) => el.child(div().flex_none().size(6).rounded(3).bg(t.ansi2)))
           .child(badge(task.role ?? "?"))
           .child(badge(task.status ?? "?", statusColor(task.status)))
+          .when(conflict, (el) => el.child(badge("merge conflict", t.ansi1)))
           .when(Boolean(repo), (el) => el.child(div().flex_none().max_w(80).truncate().text_size(10.5).text_color(t.dim).child(repo)))
           .when(this.mode === "all", (el) => el.child(div().flex_none().max_w(90).truncate().text_size(10.5).text_color(t.muted).child(this.name(folder)))))
         .when(opened, (el) => el.child(v_flex().px(10).pb(8).gap(6)
           .when(Boolean(task.plan_delta), (el) => el.child(div().px(8).py(6).rounded(6).bg(t.background).text_size(11.5).line_height("16px")
             .text_color(t.muted).whitespace_normal().child(task.plan_delta)))
+          .when(conflict && conflictFiles.length > 0, (el) => el.child(v_flex().gap(1).text_size(11).text_color(t.ansi1)
+            .child(div().child("Conflicting files"))
+            .children(conflictFiles.map((f, i) => div().id(`cf-${key}-${i}`).pl(8).truncate().text_color(t.muted).child(String(f))))))
+          .when(Boolean(resolver), (el) => el.child(h_flex().flex_wrap().gap(4).items_center().text_size(11.5).text_color(t.muted)
+            .child(div().child("Resolve card"))
+            .child(resolverCard
+              ? link(`resolver-${key}`, `${resolver.id}${resolver.status ? ` (${resolver.status})` : ""}`, () => this.previewFile(resolverCard))
+              : div().text_color(t.foreground).child(`${resolver.id}${resolver.status ? ` (${resolver.status})` : ""}`))))
           .when(files.length > 0, (el) => el.child(h_flex().flex_wrap().gap(2)
             .children(files.map(([k, path]) => link(`file-${key}-${k}`, FILE_LABELS[k] ?? k, () => this.previewFile(path))))))
           .when(Boolean(agent) || Boolean(fail), (el) => el.child(h_flex().flex_wrap().gap(2)
