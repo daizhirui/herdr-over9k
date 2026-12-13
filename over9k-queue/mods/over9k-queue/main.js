@@ -35,10 +35,14 @@ const USAGE_TIMEOUT = 300000; // `--usage` runs du over the agent folders
 
 // `aq <args>` for a project, with AQ_PROJECT naming it (exec has no env option).
 const aq = (folder, args, opts = {}) => exec("env", [`AQ_PROJECT=${folder}`, AQ(folder), ...args], { cwd: folder, ...opts });
+// A worker machine runs diskwatch through that user's shell (`hc exec` starts
+// programs without one), so ~/.zshenv's PATH and CLAUDE_CODE_TMPDIR apply. The
+// args follow as separate argv entries ("$@"), never joined into the string.
+const REMOTE_DISKWATCH = 'exec "${SHELL:-/bin/sh}" -c \'diskwatch "$@"\' diskwatch "$@"';
 // `diskwatch <args>`: this computer's through the project's .claude/bin, a
-// worker machine's from its PATH (on: that machine).
+// worker machine's through its user's shell (on: that machine).
 const diskwatch = (folder, machine, args, opts = {}) => (machine
-  ? exec("diskwatch", args, { on: machine, ...opts })
+  ? exec("sh", ["-c", REMOTE_DISKWATCH, "sh", ...args], { on: machine, ...opts })
   : exec("env", [`AQ_PROJECT=${folder}`, DISKWATCH(folder), ...args], { cwd: folder, ...opts }));
 
 const parse = (text) => { try { return JSON.parse(text); } catch { return null; } };
@@ -78,7 +82,10 @@ function findNode(node, id) {
   return null;
 }
 
-const gib = (bytes) => `${(bytes / 2 ** 30).toFixed(bytes >= 10 * 2 ** 30 ? 0 : 1)} GiB`;
+// Sizes under 1 GiB show in MiB, larger ones in GiB.
+const fmtSize = (bytes) => (bytes < 2 ** 30
+  ? `${(bytes / 2 ** 20).toFixed(1)} MiB`
+  : `${(bytes / 2 ** 30).toFixed(bytes >= 10 * 2 ** 30 ? 0 : 1)} GiB`);
 const LEVEL_RANK = { ok: 0, warn: 1, critical: 2 };
 
 export default class Queue extends View {
@@ -406,16 +413,16 @@ export default class Queue extends View {
             .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.foreground).child(m || "This computer"))
             .when(d.running === false, (el) => el.child(button(`dw-start-${m}`, "Start diskwatch", (cx) => this.startDiskwatch(m, cx))))
             .when(d.running === true, (el) => el.child(div().text_size(10.5).text_color(t.dim).child("diskwatch running")))
-            .child(button(`clean-${m}`, c?.armed ? `Delete ${c.list.length} (${gib(c.list.reduce((a, x) => a + x.bytes, 0))})` : "Clean temp files", (cx) => this.cleanTemp(m, cx), c?.armed ? t.ansi1 : null)))
+            .child(button(`clean-${m}`, c?.armed ? `Delete ${c.list.length} (${fmtSize(c.list.reduce((a, x) => a + x.bytes, 0))})` : "Clean temp files", (cx) => this.cleanTemp(m, cx), c?.armed ? t.ansi1 : null)))
           .when(Boolean(d.error), (el) => el.child(div().text_size(11).text_color(t.ansi1).whitespace_normal().child(d.error)))
           .children((d.volumes ?? []).map((v, i) => h_flex().id(`vol-${m}-${i}`).gap(6).text_size(11)
             .child(div().size(6).flex_none().rounded(3).bg(levelColor(v.level)))
             .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(v.path))
             .child(div().flex_none().text_color(levelColor(v.level)).child(`${v.free_gib} GiB free`))))
           .when(Boolean(d.usage), (el) => el.children(d.usage.map((u, i) => h_flex().id(`use-${m}-${i}`).gap(6).pl(12).text_size(11).text_color(t.dim)
-            .child(div().flex_1().min_w(0).truncate().child(u.path)).child(div().flex_none().child(gib(u.bytes))))))
+            .child(div().flex_1().min_w(0).truncate().child(u.path)).child(div().flex_none().child(fmtSize(u.bytes))))))
           .when(Boolean(c?.armed), (el) => el.child(v_flex().pl(12).text_size(10.5).text_color(t.dim)
-            .children(c.list.slice(0, 8).map((x, i) => h_flex().id(`cl-${m}-${i}`).gap(6).child(div().flex_1().min_w(0).truncate().child(x.path)).child(div().flex_none().child(gib(x.bytes)))))
+            .children(c.list.slice(0, 8).map((x, i) => h_flex().id(`cl-${m}-${i}`).gap(6).child(div().flex_1().min_w(0).truncate().child(x.path)).child(div().flex_none().child(fmtSize(x.bytes)))))
             .when(c.list.length > 8, (el) => el.child(div().child(`and ${c.list.length - 8} more`)))))
           .when(c && !c.armed, (el) => el.child(div().pl(12).text_size(10.5).text_color(t.dim).child("Nothing old enough to clean")));
       };
