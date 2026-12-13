@@ -1,0 +1,423 @@
+// The agent queue (`aq`) of your projects: the right panel's "Queue" (a child of
+// the panel-body stack, id "queue"; over9k-tabs and over9k-pane have its button).
+// Design note: queue_panel.zh (2.1–2.4).
+// The panel is only a face for `aq`: every change of state is an `aq` command
+// (approve, reject, keep, ensure), run with the project's own
+// `<project>/.claude/bin/aq` and AQ_PROJECT set to it; it never writes a task
+// file. What it shows comes from `aq status --json` and `diskwatch check --json`
+// (never from text meant for people), read again whenever the notes vault's
+// tasks/, results/ or review/ change (watchFolder), and every 30s.
+// Two tabs: the project you're in (its repo's main checkout, if it has
+// `.agent/queue.json`), and All (the sidebar's pinned projects that have one,
+// and the one you're in; each row names its project).
+// Groups: Needs you, In progress, Drafts, Done (folded). A row: id, title, role
+// and state, failures; a click opens it: the plan delta, the task's files (in
+// Preview), the agent working on it or its FAIL-<id> tab, and the buttons its
+// state allows. A command that fails shows its error output under the row.
+// Footer: whether `aq run` serves the project (Start: `aq ensure`); free space
+// per machine and volume (this one's `diskwatch check --json`, each worker
+// machine's through `exec(…, { on })`, machines from `hc machine ls`); open, the
+// agent folders' sizes (`--usage`, runs du: read only while the footer is open);
+// `diskwatch run` per machine (Start: `diskwatch ensure`); and Clean temp files
+// (lists what `diskwatch clean` would delete, then a second click deletes it
+// with `--yes`).
+
+import { View, div, svg } from "gpui-kit";
+import { v_flex, h_flex, InputState, Input } from "gpui-base";
+import { theme, appHome, readTextFile, watchFolder, run, notify, hc, layout, checking } from "herdr";
+// Folders in one form on Windows (paths.js; over9k's, copied).
+import { exec, home, spaces, focused, shared, fix } from "./paths.js";
+
+const CONFIG = ".agent/queue.json"; // a project with a queue has this
+const AQ = (folder) => `${folder}/.claude/bin/aq`;
+const DISKWATCH = (folder) => `${folder}/.claude/bin/diskwatch`;
+const USAGE_TIMEOUT = 300000; // `--usage` runs du over the agent folders
+
+// `aq <args>` for a project, with AQ_PROJECT naming it (exec has no env option).
+const aq = (folder, args, opts = {}) => exec("env", [`AQ_PROJECT=${folder}`, AQ(folder), ...args], { cwd: folder, ...opts });
+// `diskwatch <args>`: this computer's through the project's .claude/bin, a
+// worker machine's from its PATH (on: that machine).
+const diskwatch = (folder, machine, args, opts = {}) => (machine
+  ? exec("diskwatch", args, { on: machine, ...opts })
+  : exec("env", [`AQ_PROJECT=${folder}`, DISKWATCH(folder), ...args], { cwd: folder, ...opts }));
+
+const parse = (text) => { try { return JSON.parse(text); } catch { return null; } };
+const errText = (r, fallback) => ((r?.stderr ?? "").trim() || (r?.stdout ?? "").trim() || fallback);
+
+// Where each state shows. A verified impl task waits for Keep only when the
+// project doesn't merge on its own (auto_merge off); exp tasks end at verified,
+// review tasks at reviewed.
+const GROUPS = [
+  ["need", "Needs you"], ["active", "In progress"], ["draft", "Drafts"], ["done", "Done"],
+];
+function groupOf(task, project) {
+  const s = task.status;
+  if (s === "proposed" || s === "proposed-drop" || s === "failed") return "need";
+  if (s === "verified") return task.role === "exp" ? "done" : project?.auto_merge ? "active" : "need";
+  if (s === "reviewed" && task.role === "review") return "done";
+  if (s === "draft" || s === "rejected") return "draft";
+  if (s === "merged" || s === "dropped") return "done";
+  return "active"; // approved, running, submitted, reviewed, rework
+}
+// The agent working on it now: the field its state fills last.
+const AGENT_FIELDS = ["worker", "reviewer", "review_verifier", "impl_verifier", "analyst"];
+function agentOf(task) {
+  const by = { running: ["worker"], rework: ["worker"], submitted: ["review_verifier", "reviewer"], reviewed: ["impl_verifier"], verified: ["analyst"] }[task.status] ?? [];
+  for (const k of by) if (task[k]) return { field: k, terminal: task[k] };
+  return null;
+}
+const FAIL = "FAIL-"; // aq names a failed worker's tab FAIL-<id>
+const FILE_LABELS = { card: "Card", result: "Result", review: "Review", verify: "Finding check", verification: "Acceptance", analysis: "Analysis" };
+
+function findNode(node, id) {
+  if (node?.id === id) return node;
+  for (const child of node?.children ?? []) {
+    const found = findNode(child, id);
+    if (found) return found;
+  }
+  return null;
+}
+
+const gib = (bytes) => `${(bytes / 2 ** 30).toFixed(bytes >= 10 * 2 ** 30 ? 0 : 1)} GiB`;
+const LEVEL_RANK = { ok: 0, warn: 1, critical: 2 };
+
+export default class Queue extends View {
+  init(_props, cx) {
+    try { this.mode = localStorage.getItem("queue.mode") === "all" ? "all" : "here"; } catch { this.mode = "here"; }
+    this.here = null; // the project you're in (a main checkout), or null
+    this.hereFrom = null;
+    this.projects = {}; // folder -> { queue: bool, data: aq status --json, error }
+    this.open = null; // "folder|id" of the opened row
+    this.doneOpen = false;
+    this.errors = {}; // "folder|id" -> a failed command's error output
+    this.busy = new Set(); // "folder|id" while its command runs
+    this.reason = InputState.new({ placeholder: "Reason (optional)" });
+    this.disk = {}; // machine ("" for this one) -> diskwatch check --json, or { error }
+    this.machines = []; // worker machines (hc machine ls)
+    this.footerOpen = false;
+    this.clean = {}; // machine -> { list, armed } after the first Clean click
+    this.footerMsg = null;
+    this.kick = null; // wakes the watch loop when the watched folders change
+    this.findHere(cx);
+    cx.timer.every(1000, (cx) => this.findHere(cx));
+    cx.timer.every(60000, (cx) => cx.spawn(async (cx) => this.loadDisk(cx, false)));
+    cx.spawn(async (cx) => { await this.loadMachines(); await this.loadDisk(cx, false); });
+    // Refresh whenever a task, result or review file changes (and every 30s).
+    cx.spawn(async (cx) => {
+      for (;;) {
+        await this.load(cx);
+        if (checking()) return;
+        const dirs = this.notesDirs();
+        const watches = dirs.flatMap((n) => ["tasks", "results", "review"].map((d) => watchFolder(`${n}/${d}`)));
+        const kicked = new Promise((ok) => { this.kick = ok; });
+        // A folder that isn't there yet can't be watched: the others (and the 30s) still are.
+        await Promise.race([...watches.map((w) => w.catch(() => new Promise(() => {}))), kicked, cx.sleep(30000)]);
+        for (const w of watches) w.cancel();
+      }
+    });
+  }
+
+  // The project you're in: the focused terminal's folder (else the shown
+  // space's), as its repo's main checkout. Spaces on other computers: none.
+  findHere(cx) {
+    const f = focused(), s = spaces().find((x) => x.active);
+    if (s?.machine) { if (this.here !== null) { this.here = null; this.hereFrom = null; this.reload(); } return; }
+    const from = (f?.cwd || s?.folder || home()).replace(/\/+$/, "");
+    if (from === this.hereFrom) return;
+    this.hereFrom = from;
+    cx.spawn(async (cx) => {
+      const r = await exec("sh", ["-c", 'c=$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null); case "$c" in */.git) echo "${c%/.git}" ;; *) git -C "$1" rev-parse --show-toplevel 2>/dev/null || echo "$1" ;; esac', "sh", from]).catch(() => null);
+      if (this.hereFrom !== from) return;
+      const here = fix((r?.stdout ?? "").trim() || from).replace(/\/+$/, "") || null;
+      if (here === this.here) return;
+      this.here = here === home() ? null : here;
+      this.reload();
+      cx.notify();
+    });
+  }
+
+  reload() { this.kick?.(); }
+
+  // The projects read: the one you're in and the sidebar's pinned ones.
+  folders() {
+    const pinned = (shared("projects.pinned") ?? []).map((f) => f.replace(/\/+$/, ""));
+    return [...new Set([this.here, ...pinned].filter(Boolean))];
+  }
+  notesDirs() {
+    return [...new Set(Object.values(this.projects).map((p) => p.data?.project?.notes).filter(Boolean))];
+  }
+
+  async load(cx) {
+    const next = {};
+    await Promise.all(this.folders().map(async (folder) => {
+      const cfg = await readTextFile(`${folder}/${CONFIG}`).catch(() => null);
+      if (cfg == null) { next[folder] = { queue: false }; return; }
+      const r = await aq(folder, ["status", "--json"]).catch((e) => ({ code: -1, stderr: String(e) }));
+      const data = r?.code === 0 ? parse(r.stdout) : null;
+      next[folder] = data ? { queue: true, data } : { queue: true, error: errText(r, "aq status failed") };
+    }));
+    this.projects = next;
+    cx.notify();
+  }
+
+  async loadMachines() {
+    const r = await hc(["machine", "ls", "--json"]).catch(() => null);
+    const list = r?.code === 0 ? parse(r.stdout)?.machines ?? [] : [];
+    this.machines = list.filter((m) => m.name && !m.temporary && m.state === "connected").map((m) => m.name);
+  }
+
+  // Free space here and on each worker machine; with usage, the agent folders' sizes too.
+  async loadDisk(cx, usage) {
+    const folder = this.queueFolder();
+    if (!folder || checking()) return;
+    const args = ["check", "--json", ...(usage ? ["--usage"] : [])];
+    const timeout = usage ? USAGE_TIMEOUT : 30000;
+    await Promise.all(["", ...this.machines].map(async (m) => {
+      // check exits 1 (warn) or 2 (critical) with its JSON all the same.
+      const r = await diskwatch(folder, m || null, args, { timeout }).catch((e) => ({ code: -1, stderr: String(e) }));
+      const data = parse(r?.stdout ?? "");
+      const keepUsage = !usage ? this.disk[m]?.usage : undefined;
+      this.disk[m] = data ? { ...data, ...(keepUsage ? { usage: keepUsage } : {}) } : { error: errText(r, "diskwatch check failed") };
+    }));
+    cx.notify();
+  }
+
+  // The project whose .claude/bin runs diskwatch: the one you're in, else any with a queue.
+  queueFolder() {
+    if (this.here && this.projects[this.here]?.queue) return this.here;
+    return Object.keys(this.projects).find((f) => this.projects[f].queue) ?? null;
+  }
+
+  setMode(mode) {
+    this.mode = mode;
+    try { localStorage.setItem("queue.mode", mode); } catch {}
+  }
+
+  // A button's command: busy while it runs; its error output under the row.
+  act(folder, id, args, cx) {
+    const key = `${folder}|${id}`;
+    this.busy.add(key);
+    delete this.errors[key];
+    cx.spawn(async (cx) => {
+      const r = await aq(folder, args, { timeout: 120000 }).catch((e) => ({ code: -1, stderr: String(e) }));
+      this.busy.delete(key);
+      if (r?.code !== 0) this.errors[key] = errText(r, `aq ${args[0]} failed`);
+      else if (args[0] === "reject") this.reason.set_value("");
+      await this.load(cx);
+    });
+    cx.notify();
+  }
+
+  startQueue(folder, cx) {
+    cx.spawn(async (cx) => {
+      const r = await aq(folder, ["ensure"]).catch((e) => ({ code: -1, stderr: String(e) }));
+      this.footerMsg = r?.code === 0 ? null : errText(r, "aq ensure failed");
+      await this.load(cx);
+    });
+  }
+
+  startDiskwatch(m, cx) {
+    const folder = this.queueFolder();
+    cx.spawn(async (cx) => {
+      const r = await diskwatch(folder, m || null, ["ensure"]).catch((e) => ({ code: -1, stderr: String(e) }));
+      this.footerMsg = r?.code === 0 ? null : errText(r, "diskwatch ensure failed");
+      await this.loadDisk(cx, false);
+    });
+  }
+
+  // Clean temp files: the first click lists them (`clean --json`, deletes
+  // nothing), the second deletes them (`clean --yes`).
+  cleanTemp(m, cx) {
+    const folder = this.queueFolder(), c = this.clean[m];
+    cx.spawn(async (cx) => {
+      if (!c?.armed) {
+        const r = await diskwatch(folder, m || null, ["clean", "--json"], { timeout: USAGE_TIMEOUT }).catch((e) => ({ code: -1, stderr: String(e) }));
+        const list = r?.code === 0 ? parse(r.stdout) : null;
+        if (!list) this.footerMsg = errText(r, "diskwatch clean --json failed");
+        else this.clean[m] = { list, armed: list.length > 0 };
+      } else {
+        const r = await diskwatch(folder, m || null, ["clean", "--yes"], { timeout: USAGE_TIMEOUT }).catch((e) => ({ code: -1, stderr: String(e) }));
+        delete this.clean[m];
+        if (r?.code !== 0) this.footerMsg = errText(r, "diskwatch clean failed");
+        else notify({ title: "Temp files cleaned", body: (r.stdout ?? "").trim().split("\n").pop() ?? "", level: "info" });
+        await this.loadDisk(cx, this.footerOpen);
+      }
+      cx.notify();
+    });
+  }
+
+  // A file in Over9k's Preview (its preview.sh, from the project's folder), else the system's viewer.
+  previewFile(folder, path) {
+    const viewer = () => exec("open", [path]).catch(() => exec("xdg-open", [path]).catch(() => null));
+    if (!findNode(layout(), "preview")) return viewer();
+    exec("sh", [`${appHome()}/mods/over9k-preview/preview.sh`, `file://${path}`, "side"], { cwd: folder })
+      .then((r) => { if (r?.code !== 0) viewer(); }, viewer);
+  }
+
+  // The agent's terminal, or the failed worker's FAIL-<id> tab.
+  goTerminal(terminal) { run("pane.focus", { terminal }); }
+  failTab(id) {
+    for (const s of spaces()) {
+      const tab = (s.tabs ?? []).find((x) => x.name === `${FAIL}${id}`);
+      if (tab) return { space: s, tab };
+    }
+    return null;
+  }
+  goTab({ space, tab }) {
+    if (!space.active) run("space.select", { id: space.id });
+    run("tab.select", { id: tab.id });
+  }
+
+  name(folder) { return (shared("projects.names") ?? {})[folder] || folder.split("/").pop(); }
+
+  render(cx) {
+    const t = theme();
+    const hereP = this.here ? this.projects[this.here] : null;
+    const showHere = this.mode === "here" && Boolean(this.here);
+    // All: pinned projects with a queue, and the one you're in.
+    const shownFolders = showHere ? [this.here] : Object.keys(this.projects).filter((f) => this.projects[f].queue);
+    const rows = shownFolders.flatMap((f) => (this.projects[f]?.data?.tasks ?? []).map((task) => ({ task, folder: f, project: this.projects[f].data.project })));
+    const groups = Object.fromEntries(GROUPS.map(([k]) => [k, []]));
+    for (const r of rows) groups[groupOf(r.task, r.project)].push(r);
+    const errorsShown = shownFolders.filter((f) => this.projects[f]?.error);
+    const modes = [...new Set(shownFolders.map((f) => this.projects[f]?.data?.project?.["mode"]).filter(Boolean))];
+
+    // The lowest free space over every machine and volume.
+    const vols = Object.values(this.disk).flatMap((d) => d.volumes ?? []);
+    const worst = vols.reduce((a, v) => (a == null || v.free_gib < a.free_gib ? v : a), null);
+    const levelColor = (lv) => (lv === "critical" ? t.ansi1 : lv === "warn" ? t.ansi3 : t.ansi2);
+    const statusColor = (s) => ({ proposed: t.accent, "proposed-drop": t.ansi3, failed: t.ansi1, running: t.ansi2, rework: t.ansi3, merged: t.dim, dropped: t.dim, rejected: t.ansi3 }[s] ?? t.muted);
+
+    const badge = (text, color) => div().px(5).py(1).flex_none().rounded(4).border_1().border_color(t.border).text_size(10).text_color(color ?? t.muted).child(text);
+    const tab = (key, label, on, fn) => div().id(`tab-${key}`).h(20).px(7).flex_none().flex().items_center().rounded(5).cursor_pointer()
+      .text_color(on ? t.foreground : t.muted).when(on, (el) => el.bg(t.raised))
+      .hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .on_click((_e, cx) => { fn(); cx.notify(); }).child(label);
+    const button = (id, label, fn, color) => div().id(id).h(22).px(8).flex_none().flex().items_center().rounded(5).cursor_pointer()
+      .border_1().border_color(color ?? t.border).text_size(11.5).text_color(color ?? t.foreground)
+      .hover((s) => s.bg(t.hover)).on_click((_e, cx) => { cx.stop_propagation(); fn(cx); cx.notify(); }).child(label);
+    const link = (id, label, fn) => div().id(id).px(5).py(1).rounded(4).cursor_pointer().text_size(11.5).text_color(t.accent)
+      .hover((s) => s.bg(t.hover)).on_click((_e, cx) => { cx.stop_propagation(); fn(); }).child(label);
+
+    // The buttons a state allows (only on the opened row).
+    const buttons = ({ task, folder, project }) => {
+      const id = task.id, busy = this.busy.has(`${folder}|${id}`);
+      if (busy) return [div().text_size(11.5).text_color(t.dim).child("Running…")];
+      if (task.status === "proposed") return [
+        button(`approve-${id}`, "Approve", (cx) => this.act(folder, id, ["approve", id], cx), t.accent),
+        Input.new(this.reason).flex_1().min_w(80).h(22).px(6).rounded(5).bg(t.raised).text_size(11.5).text_color(t.foreground),
+        button(`reject-${id}`, "Reject", (cx) => { const why = this.reason.value().trim(); this.act(folder, id, ["reject", id, ...(why ? [why] : [])], cx); }),
+      ];
+      if (task.status === "proposed-drop") return [
+        button(`drop-${id}`, "Drop", (cx) => this.act(folder, id, ["approve", id], cx), t.ansi1),
+        button(`undrop-${id}`, "Keep the task", (cx) => this.act(folder, id, ["reject", id], cx)),
+      ];
+      if (task.status === "verified" && task.role === "impl" && !project?.auto_merge) return [
+        button(`keep-${id}`, "Keep", (cx) => this.act(folder, id, ["keep", id], cx), t.accent),
+      ];
+      return [];
+    };
+
+    const row = (r) => {
+      const { task, folder } = r, key = `${folder}|${task.id}`, opened = this.open === key;
+      const agent = agentOf(task), fail = task.status === "failed" ? this.failTab(task.id) : null;
+      const repo = task.repo && task.repo.replace(/\/+$/, "") !== folder ? task.repo.split("/").pop() : null;
+      const err = this.errors[key], acts = opened ? buttons(r) : [];
+      const files = Object.entries(task.files ?? {});
+      return v_flex().id(`row-${key}`).rounded(8).when(opened, (el) => el.bg(t.raised))
+        .child(h_flex().id(`head-${key}`).min_h(28).px(8).gap(7).items_center().rounded(8).cursor_pointer()
+          .hover((s) => s.bg(t.hover))
+          .on_click((_e, cx) => { this.open = opened ? null : key; cx.notify(); })
+          .child(div().flex_none().text_size(11.5).text_color(t.dim).child(task.id))
+          .child(div().flex_1().min_w(0).truncate().text_size(12.5).child(task.title || task.id))
+          .when(task.fails > 0, (el) => el.child(div().flex_none().text_size(10.5).text_color(t.ansi1).child(`×${task.fails}`)))
+          .when(Boolean(agent) && !opened, (el) => el.child(div().flex_none().size(6).rounded(3).bg(t.ansi2)))
+          .child(badge(task.role ?? "?"))
+          .child(badge(task.status ?? "?", statusColor(task.status)))
+          .when(Boolean(repo), (el) => el.child(div().flex_none().max_w(80).truncate().text_size(10.5).text_color(t.dim).child(repo)))
+          .when(this.mode === "all", (el) => el.child(div().flex_none().max_w(90).truncate().text_size(10.5).text_color(t.muted).child(this.name(folder)))))
+        .when(opened, (el) => el.child(v_flex().px(10).pb(8).gap(6)
+          .when(Boolean(task.plan_delta), (el) => el.child(div().px(8).py(6).rounded(6).bg(t.background).text_size(11.5).line_height("16px")
+            .text_color(t.muted).whitespace_normal().child(task.plan_delta)))
+          .when(files.length > 0, (el) => el.child(h_flex().flex_wrap().gap(2)
+            .children(files.map(([k, path]) => link(`file-${key}-${k}`, FILE_LABELS[k] ?? k, () => this.previewFile(folder, path))))))
+          .when(Boolean(agent) || Boolean(fail), (el) => el.child(h_flex().flex_wrap().gap(2)
+            .when(Boolean(agent), (el) => el.child(link(`agent-${key}`, `Go to ${agent.field.replace("_", " ")} (${agent.terminal})`, () => this.goTerminal(agent.terminal))))
+            .when(Boolean(fail), (el) => el.child(link(`fail-${key}`, `Go to ${FAIL}${task.id}`, () => this.goTab(fail))))))
+          .when(acts.length > 0, (el) => el.child(h_flex().gap(6).items_center().children(acts)))))
+        // A command that failed: its error output, under the row.
+        .when(Boolean(err), (el) => el.child(div().mx(8).mb(6).px(8).py(5).rounded(6).bg(t.ansi1 + "1f").text_size(11.5)
+          .line_height("16px").text_color(t.ansi1).whitespace_normal().child(err)));
+    };
+
+    const section = (k, label) => {
+      const list = groups[k], folded = k === "done" && !this.doneOpen;
+      if (!list.length) return [];
+      const head = h_flex().id(`sec-${k}`).h(26).mt(6).px(8).gap(7).items_center().text_size(11).text_color(t.dim)
+        .when(k === "done", (el) => el.rounded(7).cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => { this.doneOpen = !this.doneOpen; cx.notify(); })
+          .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(11).flex_none()))
+        .child(div().child(label)).child(div().text_color(t.muted).child(String(list.length)));
+      return [head, ...(folded ? [] : list.map(row))];
+    };
+
+    // Footer: the queue process, disk space per machine, agent folders, cleanup.
+    const footer = () => {
+      const qf = this.queueFolder();
+      const proj = showHere ? hereP?.data?.project : null;
+      const machineRow = (m) => {
+        const d = this.disk[m] ?? {}, c = this.clean[m];
+        return v_flex().gap(2).pt(4)
+          .child(h_flex().gap(6).items_center()
+            .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.foreground).child(m || "This computer"))
+            .when(d.running === false, (el) => el.child(button(`dw-start-${m}`, "Start diskwatch", (cx) => this.startDiskwatch(m, cx))))
+            .when(d.running === true, (el) => el.child(div().text_size(10.5).text_color(t.dim).child("diskwatch running")))
+            .child(button(`clean-${m}`, c?.armed ? `Delete ${c.list.length} (${gib(c.list.reduce((a, x) => a + x.bytes, 0))})` : "Clean temp files", (cx) => this.cleanTemp(m, cx), c?.armed ? t.ansi1 : null)))
+          .when(Boolean(d.error), (el) => el.child(div().text_size(11).text_color(t.ansi1).whitespace_normal().child(d.error)))
+          .children((d.volumes ?? []).map((v, i) => h_flex().id(`vol-${m}-${i}`).gap(6).text_size(11)
+            .child(div().size(6).flex_none().rounded(3).bg(levelColor(v.level)))
+            .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(v.path))
+            .child(div().flex_none().text_color(levelColor(v.level)).child(`${v.free_gib} GiB free`))))
+          .when(Boolean(d.usage), (el) => el.children(d.usage.map((u, i) => h_flex().id(`use-${m}-${i}`).gap(6).pl(12).text_size(11).text_color(t.dim)
+            .child(div().flex_1().min_w(0).truncate().child(u.path)).child(div().flex_none().child(gib(u.bytes))))))
+          .when(Boolean(c?.armed), (el) => el.child(v_flex().pl(12).text_size(10.5).text_color(t.dim)
+            .children(c.list.slice(0, 8).map((x, i) => h_flex().id(`cl-${m}-${i}`).gap(6).child(div().flex_1().min_w(0).truncate().child(x.path)).child(div().flex_none().child(gib(x.bytes)))))
+            .when(c.list.length > 8, (el) => el.child(div().child(`and ${c.list.length - 8} more`)))))
+          .when(c && !c.armed, (el) => el.child(div().pl(12).text_size(10.5).text_color(t.dim).child("Nothing old enough to clean")));
+      };
+      return v_flex().flex_none().px(10).py(6).gap(4).border_t(1).border_color(t.border)
+        .child(h_flex().id("footer-head").gap(6).items_center().cursor_pointer()
+          .on_click((_e, cx) => {
+            this.footerOpen = !this.footerOpen;
+            if (this.footerOpen) cx.spawn(async (cx) => { await this.loadMachines(); await this.loadDisk(cx, true); });
+            cx.notify();
+          })
+          .child(svg(`mods/workspace-chrome/chevron-${this.footerOpen ? "down" : "right"}.svg`).size(11).flex_none().text_color(t.dim))
+          .child(div().flex_1().text_size(11.5).text_color(t.muted).child(proj ? (proj.running ? "aq run is running" : "aq run is not running") : "Queue and disks"))
+          .when(Boolean(proj) && !proj.running, (el) => el.child(button("aq-ensure", "Start", (cx) => this.startQueue(this.here, cx), t.accent))))
+        .when(Boolean(this.footerMsg), (el) => el.child(div().text_size(11).text_color(t.ansi1).whitespace_normal().child(this.footerMsg)))
+        .when(this.footerOpen && Boolean(qf), (el) => el.child(v_flex().id("footer-body").max_h(260).overflow_y_scrollbar()
+          .children(["", ...this.machines].map(machineRow))));
+    };
+
+    const noQueue = showHere && hereP && !hereP.queue;
+    const counts = GROUPS.filter(([k]) => k !== "done" && groups[k].length).map(([k, label]) => `${groups[k].length} ${label.toLowerCase()}`);
+    return v_flex().size_full().min_h(0).rounded(10).overflow_hidden().bg(t.background).border_1().border_color(t.border).text_color(t.foreground).text_size(13)
+      .child(h_flex().h(42).flex_none().px(14).gap(6).items_center().border_b(1).border_color(t.border)
+        .child(div().font_semibold().child("Queue"))
+        .children(counts.map((c) => badge(c)))
+        .child(div().flex_1())
+        .when(Boolean(worst), (el) => el.child(div().flex_none().text_size(10.5).text_color(levelColor(worst.level)).child(`${Math.round(worst.free_gib)} GiB`)))
+        .children(modes.map((m) => badge(m, m === "unattended" ? t.ansi3 : t.muted))))
+      .child(h_flex().flex_wrap().min_h(30).gap(2).px(8).pt(5).items_center().text_size(11.5)
+        .when(Boolean(this.here), (el) => el.child(tab("here", this.name(this.here), showHere, () => this.setMode("here"))))
+        .child(tab("all", "All", !showHere, () => this.setMode("all"))))
+      .child(v_flex().id("queue-scroll").flex_1().min_h(0).overflow_y_scrollbar().px(8).pb(8)
+        .when(noQueue, (el) => el.child(div().px(8).py(6).text_size(12).text_color(t.dim).child(`此项目没有队列(no ${CONFIG} in ${this.name(this.here)})`)))
+        .children(errorsShown.map((f) => div().mx(8).my(4).px(8).py(5).rounded(6).bg(t.ansi1 + "1f").text_size(11.5).text_color(t.ansi1).whitespace_normal()
+          .child(`${this.name(f)}: ${this.projects[f].error}`)))
+        .when(!noQueue && !rows.length && !errorsShown.length, (el) => el.child(div().px(8).py(6).text_size(12).text_color(t.dim)
+          .child(shownFolders.length ? "No tasks" : "No pinned project has a queue")))
+        .children(GROUPS.flatMap(([k, label]) => section(k, label))))
+      .child(footer());
+  }
+}
