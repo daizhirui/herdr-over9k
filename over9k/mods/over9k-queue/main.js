@@ -26,7 +26,7 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { theme, appHome, readTextFile, watchFolder, run, notify, hc, layout, checking } from "herdr";
 // Folders in one form on Windows (paths.js; over9k's, copied).
-import { exec, home, spaces, focused, shared, fix } from "./paths.js";
+import { exec, home, spaces, panes, focused, shared, fix } from "./paths.js";
 
 const CONFIG = ".agent/queue.json"; // a project with a queue has this
 const AQ = (folder) => `${folder}/.claude/bin/aq`;
@@ -246,16 +246,29 @@ export default class Queue extends View {
     });
   }
 
-  // A file in Over9k's Preview (its preview.sh, from the project's folder), else the system's viewer.
-  previewFile(folder, path) {
+  // A file in Over9k's Preview, else the system's viewer. preview.sh sends it to
+  // the space of the folder it runs in, and a space that isn't shown only keeps
+  // it: so it runs in the shown space's folder (one on another computer, or
+  // with no folder, can't take it: the system's viewer).
+  previewFile(path) {
     const viewer = () => exec("open", [path]).catch(() => exec("xdg-open", [path]).catch(() => null));
-    if (!findNode(layout(), "preview")) return viewer();
-    exec("sh", [`${appHome()}/mods/over9k-preview/preview.sh`, `file://${path}`, "side"], { cwd: folder })
+    const shown = spaces().find((x) => x.active);
+    if (!findNode(layout(), "preview") || !shown?.folder || shown.machine) return viewer();
+    exec("sh", [`${appHome()}/mods/over9k-preview/preview.sh`, `file://${path}`, "side"], { cwd: shown.folder })
       .then((r) => { if (r?.code !== 0) viewer(); }, viewer);
   }
 
   // The agent's terminal, or the failed worker's FAIL-<id> tab.
-  goTerminal(terminal) { run("pane.focus", { terminal }); }
+  // pane.focus alone stays in the shown space and tab: go to the pane's space
+  // and tab first (as over9k's goTo); a terminal with no pane here: agent.focus.
+  goTerminal(terminal) {
+    const p = panes().find((x) => x.terminal === terminal);
+    if (!p) return run("agent.focus", { terminal });
+    const s = spaces().find((x) => (x.tabs ?? []).some((tb) => tb.id === p.tab));
+    if (s && !s.active) run("space.select", { id: s.id });
+    run("tab.select", { id: p.tab });
+    run("pane.focus", { pane: p.pane });
+  }
   failTab(id) {
     for (const s of spaces()) {
       const tab = (s.tabs ?? []).find((x) => x.name === `${FAIL}${id}`);
@@ -340,7 +353,7 @@ export default class Queue extends View {
           .when(Boolean(task.plan_delta), (el) => el.child(div().px(8).py(6).rounded(6).bg(t.background).text_size(11.5).line_height("16px")
             .text_color(t.muted).whitespace_normal().child(task.plan_delta)))
           .when(files.length > 0, (el) => el.child(h_flex().flex_wrap().gap(2)
-            .children(files.map(([k, path]) => link(`file-${key}-${k}`, FILE_LABELS[k] ?? k, () => this.previewFile(folder, path))))))
+            .children(files.map(([k, path]) => link(`file-${key}-${k}`, FILE_LABELS[k] ?? k, () => this.previewFile(path))))))
           .when(Boolean(agent) || Boolean(fail), (el) => el.child(h_flex().flex_wrap().gap(2)
             .when(Boolean(agent), (el) => el.child(link(`agent-${key}`, `Go to ${agent.field.replace("_", " ")} (${agent.terminal})`, () => this.goTerminal(agent.terminal))))
             .when(Boolean(fail), (el) => el.child(link(`fail-${key}`, `Go to ${FAIL}${task.id}`, () => this.goTab(fail))))))
