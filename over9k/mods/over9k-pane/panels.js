@@ -47,6 +47,7 @@ export function panelButtons(t, view, { windowButtons = false, bg = t.background
   if (enabled.includes("files")) list.push(side("files", "Files", "mods/files/file.svg"));
   if (enabled.includes("changes")) list.push(side("changes", "Changes", "mods/changes/changes.svg"));
   if (o.todos !== false) list.push(side("todos", "To-do", "mods/workspace-chrome/circle-check.svg"));
+  if (o.queue !== false) list.push(side("queue", "Queue", "mods/over9k-queue/queue.svg"));
   if (o.timeline !== false) list.push(side("prompts", "Timeline", "mods/over9k-prompts/timeline.svg"));
   if (o.extensions !== false && find(body, "extensions")) list.push(side("extensions", "Extensions", "mods/over9k-extensions/extensions.svg"));
   if (o.preview !== false && find(body, "preview")) list.push(btn("preview", "Preview", "mods/over9k-preview/icons/preview.svg", previewSide || previewFull, () => {

@@ -144,6 +144,9 @@ export default class Tabs extends View {
     const todosOn = (shared("sidebar.options") ?? {}).todos !== false;
     const tabsOn = (shared("sidebar.options") ?? {}).tabs !== false;
     if (!todosOn && panel && !panel.hidden && body?.active === "todos") run("layout.hide", { id: "panel" });
+    // Options › Queue off: likewise for the agent queue (over9k-queue).
+    const queueOn = (shared("sidebar.options") ?? {}).queue !== false;
+    if (!queueOn && panel && !panel.hidden && body?.active === "queue") run("layout.hide", { id: "panel" });
     const timelineOn = (shared("sidebar.options") ?? {}).timeline !== false;
     if (!timelineOn && panel && !panel.hidden && body?.active === "prompts") run("layout.hide", { id: "panel" });
     // Options › Extensions off: likewise for the Extensions panel.
@@ -207,6 +210,8 @@ export default class Tabs extends View {
       .when(enabled.includes("changes"), el => el.child(panelButton("changes", "Changes", "mods/changes/changes.svg")))
       // To-dos per project, shared with agents (over9k-todos).
       .when(todosOn, el => el.child(panelButton("todos", "To-do", "mods/workspace-chrome/circle-check.svg")))
+      // The agent queue's tasks (over9k-queue).
+      .when(queueOn, el => el.child(panelButton("queue", "Queue", "mods/over9k-queue/queue.svg")))
       // Your prompts in the agent you're in, as a timeline (over9k-prompts).
       .when(timelineOn, el => el.child(panelButton("prompts", "Timeline", "mods/over9k-prompts/timeline.svg")))
       // An agent's skills, plugins and MCP servers (over9k-extensions).

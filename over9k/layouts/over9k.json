@@ -165,6 +165,13 @@
                       }
                     },
                     {
+                      "id": "queue",
+                      "type": "block",
+                      "content": {
+                        "mod": "over9k-queue"
+                      }
+                    },
+                    {
                       "id": "prompts",
                       "type": "block",
                       "content": {
