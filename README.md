@@ -94,6 +94,18 @@ send or delete together. The panel
 opens on the project you're in, with **All** a tab away, and done items keep
 when they were finished.
 
+### [Queue](over9k-queue): your agent queue at a glance
+
+The agent queue (`aq`) of the project you're in, with **All** a tab away for
+every pinned project that has one. Tasks are grouped into Needs you, In
+progress, Drafts and Done; open one for its plan, its card, result and review
+(in the Preview), the agent working on it, and the buttons its state allows:
+Approve or Reject, Drop, Keep. The footer says whether `aq run` serves the
+project (with a Start button), and how much disk space each machine has left,
+with a two-click Clean for old temp files. Every change goes through `aq`
+itself; the panel never edits a task file. It needs a project set up for `aq`
+(`.agent/queue.json` and `.claude/bin/aq`).
+
 ### [Timeline](over9k-timeline): what happened, prompt by prompt
 
 ![Over9k Timeline](over9k-timeline/preview.png)
@@ -222,9 +234,9 @@ a newer copy. Either way your settings and lists stay.
 
 **Just the parts you want.** Each mod above also works on its own in your own
 layout: `sh install.sh over9k-todo` (on Windows, `install.ps1 -Mod over9k-todo`),
-and likewise `over9k-sidebar`, `over9k-launcher`, `over9k-timeline`, `over9k-extensions`,
+and likewise `over9k-sidebar`, `over9k-launcher`, `over9k-queue`, `over9k-timeline`, `over9k-extensions`,
 `over9k-usage`, `over9k-preview` and `over9k-switcher`. A mod docks itself the first time Herdr
-sees it. The layout already includes all eight, so install one or the other, not
+sees it. The layout already includes all nine, so install one or the other, not
 both.
 
 **What it needs.** Herdr 0.1.12 or newer. git, jq and Python 3 power the git
@@ -349,8 +361,9 @@ tools/release.sh          cuts a release: VERSION, a commit and a v1.2.3 tag
 tools/pictures/           the pictures, drawn in HTML: sh tools/pictures/render.sh redraws them
 over9k/                   the layout: layouts/, mods/, keys.json (keys.macos.json), RECIPE.md, preview.png
   mods/over9k/            the sidebar (+ antigravity/)
-  mods/over9k-tabs/       Herdr's tab bar, with To-do, Timeline, Extensions and Preview added
+  mods/over9k-tabs/       Herdr's tab bar, with To-do, Queue, Timeline, Extensions and Preview added
   mods/over9k-todos/      the To-do panel, todo.sh (the `todo` command), its hook
+  mods/over9k-queue/      the Queue panel (a face for `aq` and `diskwatch`)
   mods/over9k-prompts/    the Timeline panel
   mods/over9k-extensions/ the Extensions panel, extensions.py (the only part that runs the agents' CLIs)
   mods/over9k-preview/    Simulator & Web Preview: iOS/Android or a web page, live (+ over9k-preview-screen/, its frames)

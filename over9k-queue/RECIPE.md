@@ -1,0 +1,95 @@
+# Over9k Queue
+
+Part of [Over9k](../README.md): maximise your agentic productivity and visibility. The agent
+queue (`aq`) of your projects in one panel: what needs you, what's running, what's done,
+and how much disk space the agents have left. Every button is an `aq` command; the panel
+never writes a task file.
+
+## What you see
+
+The panel docks on the right, 368px wide, on `background` with a 1px `border` and
+a 10px radius. Colours are theme names.
+
+- **Header**, 42px, with a 1px `border` below:
+  - "Queue" in semibold, then outlined badges (10px, `muted`) counting the tasks
+    that need you, are in progress, or are drafts.
+  - On the right: the lowest free space over every machine and volume
+    (`ansi2` ok, `ansi3` warn, `ansi1` critical), and the project's mode
+    (`unattended` in `ansi3`).
+- **Tabs**, 20px, 11.5px, the picked one on `raised`: the project you're in
+  (by name), then **All**.
+- **Groups**: Needs you, In progress, Drafts, and Done (folded, with a chevron
+  and its count). Each has a 26px head in 11px `dim` with its count.
+- **Rows**, 28px each: the id (`dim`), the title (12.5px, one line), `×N` in
+  `ansi1` when it has failed, a green dot while an agent works on it, a role
+  badge and a state badge (coloured by state), the task's repo when it isn't
+  the project, and in All the project's name.
+- **An opened row**, on `raised`: the plan delta, links to the task's files
+  (Card, Result, Review, Finding check, Acceptance, Analysis), "Go to <agent>"
+  or "Go to FAIL-<id>", and the buttons its state allows. A failed command's
+  error output shows under the row on an `ansi1` tint.
+- **"此项目没有队列"** when the project you're in has no `.agent/queue.json`.
+- **Footer**, with a 1px `border` above: "aq run is running" / "is not
+  running" (with Start), folding open to each machine's volumes (free space
+  per path), the agent folders' sizes, "Start diskwatch" when it isn't running,
+  and Clean temp files.
+
+## How it behaves
+
+- **The project you're in** is the focused terminal's folder (else the shown
+  space's), as its git repo's main checkout. Spaces on other computers have none.
+- **A project has a queue** when it has `.agent/queue.json`. The panel runs
+  `<project>/.claude/bin/aq` with `AQ_PROJECT` set to the project.
+- **What it shows** comes from `aq status --json` and `diskwatch check --json`.
+  It reads them again when the notes vault's `tasks/`, `results/` or `review/`
+  change (`watchFolder`), and every 30 seconds; disk space every minute.
+- **Groups:** proposed, proposed-drop and failed need you; verified impl tasks
+  too when the project doesn't merge on its own (`auto_merge` off). Exp tasks
+  end at verified, review tasks at reviewed.
+- **Buttons:**
+  - proposed: Approve (`aq approve`), a reason box and Reject (`aq reject`).
+  - proposed-drop: Drop (`aq approve`) or Keep the task (`aq reject`).
+  - verified impl without auto-merge: Keep (`aq keep`).
+  - Footer: Start (`aq ensure`), Start diskwatch (`diskwatch ensure`).
+- **Files** open in Over9k's Preview in the shown space, else the system's viewer.
+- **Go to agent** selects the agent's space and tab, then its pane.
+- **Clean temp files:** the first click lists what `diskwatch clean --json`
+  would delete; the second deletes it (`clean --yes`).
+- **Worker machines** come from `hc machine ls`; their `diskwatch` runs there
+  through `exec(…, { on })`.
+- **The All tab** covers the sidebar's pinned projects
+  (`shared("projects.pinned")`) that have a queue, plus the one you're in.
+
+## Built from
+
+- **`mods/over9k-queue/`**, with `mod.json` set to `{"place": "right", "size": 368}`:
+  - `main.js`: the panel.
+  - `paths.js`: folders in one form on Windows (Over9k's, copied).
+  - `queue.svg`: the icon of its button in Over9k's top bar.
+- **herdr:**
+  - Reading: `focused`, `spaces`, `panes`, `layout`.
+  - Files: `watchFolder`, `readTextFile`.
+  - `exec` runs `aq`, `diskwatch`, `git`, and `open` / `xdg-open`.
+  - `hc machine ls` lists the worker machines.
+  - `run` with `space.select`, `tab.select`, `pane.focus` and `agent.focus`.
+  - Also `notify` and `shared`.
+- **Programs:** `sh` and `git`; the project's `.claude/bin/aq` and
+  `.claude/bin/diskwatch`.
+
+## Watch out
+
+- The queue itself lives in the project (`aq`, `.agent/queue.json`); this mod
+  only shows it and runs `aq` commands. Without `aq` set up, it says so.
+- The project is the git repo's main checkout, so worktrees share one queue.
+- `--usage` runs `du` over the agent folders, so sizes are read only while the
+  footer is open.
+- Preview of task files needs Over9k's Preview in the layout; otherwise the
+  system's viewer opens them.
+
+## Done when
+
+- The panel docks on the right and shows the queue of the project you're in.
+- A project without `.agent/queue.json` shows "此项目没有队列".
+- A proposed task shows in Needs you; Approve moves it on (as `aq status` shows).
+- A command that fails shows its error under the row.
+- The footer shows each machine's free space, and Start runs `aq ensure`.

@@ -37,6 +37,10 @@ SHARES = {
         "place": {"over9k-todos": {"place": "right", "size": 368}},
         "extra": {"over9k-todos": [("over9k-options", "setup.sh")]},
     },
+    "over9k-queue": {
+        "mods": ["over9k-queue"],
+        "place": {"over9k-queue": {"place": "right", "size": 368}},
+    },
     "over9k-timeline": {
         "mods": ["over9k-prompts"],
         "place": {"over9k-prompts": {"place": "right", "size": 368}},
@@ -76,7 +80,8 @@ def copy_mod(name, dest):
 # the first is the source, the rest are written from it before building.
 SAME = [
     ("over9k/paths.js", ["over9k-menu", "over9k-new-menu", "over9k-options", "over9k-search", "over9k-switcher",
-                         "over9k-tabs", "over9k-todos", "over9k-rename", "over9k-chat", "over9k-pane"]),
+                         "over9k-tabs", "over9k-todos", "over9k-rename", "over9k-chat", "over9k-pane",
+                         "over9k-queue"]),
     ("over9k-chat/chat-mode.js", ["over9k", "over9k-menu", "over9k-pane"]),
     ("over9k/claude-info.py", ["over9k-chat"]),
 ]
