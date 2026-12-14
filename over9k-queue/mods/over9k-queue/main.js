@@ -24,10 +24,19 @@
 // `diskwatch run` per machine (Start: `diskwatch ensure`); and Clean temp files
 // (lists what `diskwatch clean` would delete, then a second click deletes it
 // with `--yes`).
+// User-only buttons (approve, reject, keep, drop, the mode / auto_merge / max-hours
+// switches, Start) need an admin grant (decisions 66–72): with none that is still
+// valid, the panel first asks for the aq password in a box under the header (shown
+// as dots; closed after 60s with no input, and the command is not run). The password
+// goes to `aq admin --issue-token --password-file <file>` through a 0600 file in a
+// private temp folder (aq deletes it after reading); the token lands in this
+// process's own token file (`--token-file`), which the panel never reads: later
+// commands run with AQ_ADMIN_TOKEN_FILE=<path>. Neither is ever an argument.
+// The grant lasts 30 minutes; the next click after that asks again.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { theme, appHome, readTextFile, watchFolder, run, notify, hc, layout, checking } from "herdr";
+import { theme, appHome, readTextFile, writeTextFile, watchFolder, run, notify, hc, layout, checking } from "herdr";
 // Folders in one form on Windows (paths.js; over9k's, copied).
 import { exec, home, spaces, panes, focused, shared, fix } from "./paths.js";
 
@@ -35,9 +44,17 @@ const CONFIG = ".agent/queue.json"; // a project with a queue has this
 const AQ = (folder) => `${folder}/.claude/bin/aq`;
 const DISKWATCH = (folder) => `${folder}/.claude/bin/diskwatch`;
 const USAGE_TIMEOUT = 300000; // `--usage` runs du over the agent folders
+const PASSWORD_TIMEOUT = 60000; // the password box closes after this long with no input (decision 70)
+const GRANT_MS = 30 * 60000; // an admin grant lasts 30 minutes (decision 68)
+const GRANT_MARGIN = 10000; // the panel stops trusting a grant this early
+// This panel process's own name for `aq admin --issue-token --client`.
+const CLIENT = `panel-${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36)}`;
 
 // `aq <args>` for a project, with AQ_PROJECT naming it (exec has no env option).
 const aq = (folder, args, opts = {}) => exec("env", [`AQ_PROJECT=${folder}`, AQ(folder), ...args], { cwd: folder, ...opts });
+// A command only the user may run: `aq <args>` with this process's token file
+// (AQ_ADMIN_TOKEN_FILE holds a path, not a secret).
+const aqUser = (folder, file, args, opts = {}) => exec("env", [`AQ_PROJECT=${folder}`, `AQ_ADMIN_TOKEN_FILE=${file}`, AQ(folder), ...args], { cwd: folder, ...opts });
 // A worker machine runs diskwatch through that user's shell (`hc exec` starts
 // programs without one), so ~/.zshenv's PATH and CLAUDE_CODE_TMPDIR apply. The
 // args follow as separate argv entries ("$@"), never joined into the string.
@@ -121,6 +138,15 @@ export default class Queue extends View {
     this.footerMsg = null;
     this.unattendedArmed = false; // the first click on attended -> unattended; the second switches
     this.headerMsg = null; // a header switch's error output, under the header
+    this.grant = null; // { file, expires }: this process's one token file (aq's grants are not per project)
+    this.tmp = null; // a private temp folder (mktemp -d, 0700) for the password and token files
+    this.ask = null; // the open password box: { folder, run, id, busy }
+    this.askSeq = 0;
+    this.passwordMsg = null; // aq's error output, under the password box
+    this.password = InputState.new({ placeholder: "aq password" });
+    this.password.set_masked(true); // drawn as dots
+    this.password.on("submit", (_e, cx) => this.submitPassword(cx));
+    this.password.on("change", () => { if (this.ask) this.ask.typed = Date.now(); });
     this.maxHoursInput = InputState.new({ placeholder: "off" });
     this.maxHoursInput.on("submit", (_e, cx) => this.submitMaxHours(cx));
     this.maxHoursSynced = ""; // the project's value the input last took
@@ -255,13 +281,102 @@ export default class Queue extends View {
     try { localStorage.setItem("queue.mode", mode); } catch {}
   }
 
+  // The admin grant: a user-only button runs at once while this process holds a
+  // grant for the project that has not expired, else the password box opens first
+  // and the button's action runs after the password is accepted.
+  grantOf() {
+    const g = this.grant;
+    return g && Date.now() < g.expires ? g : null;
+  }
+  guard(folder, run, cx) {
+    if (this.grantOf()) return run(cx);
+    this.closePassword();
+    const id = ++this.askSeq;
+    this.ask = { folder, run, id, busy: false, typed: Date.now() };
+    this.passwordMsg = null;
+    this.password.set_value("");
+    this.password.focus();
+    cx.timer.after(50, () => this.password.focus()); // the box is drawn after this frame
+    // No input for a minute: close the box, clear what was typed, run nothing.
+    // Typing moves the deadline (`typed`).
+    const check = (cx) => {
+      if (this.ask?.id !== id || this.ask.busy) return;
+      const left = this.ask.typed + PASSWORD_TIMEOUT - Date.now();
+      if (left > 0) { cx.timer.after(left, check); return; }
+      this.closePassword();
+      cx.notify();
+    };
+    cx.timer.after(PASSWORD_TIMEOUT, check);
+    cx.notify();
+  }
+  closePassword() {
+    this.ask = null;
+    this.passwordMsg = null;
+    this.password.set_value("");
+  }
+  // A private folder (0700) for the password file and the token files.
+  async tmpDir() {
+    if (this.tmp) return this.tmp;
+    const r = await exec("mktemp", ["-d"]);
+    const dir = (r?.stdout ?? "").trim();
+    if (r?.code !== 0 || !dir) throw new Error(errText(r, "mktemp failed"));
+    return (this.tmp = dir);
+  }
+  // Enter in the password box: the password goes to aq through a file, never an
+  // argument; aq reads and deletes it, and writes this process's token file.
+  async submitPassword(cx) {
+    const ask = this.ask;
+    if (!ask || ask.busy) return;
+    const text = this.password.value();
+    if (text === "") return;
+    ask.busy = true;
+    this.passwordMsg = null;
+    this.password.set_value("");
+    cx.notify();
+    const { folder } = ask;
+    let pwFile = null, err = null;
+    try {
+      const dir = await this.tmpDir();
+      pwFile = `${dir}/pw-${ask.id}`;
+      const tokenFile = this.grant?.file ?? `${dir}/token`;
+      await writeTextFile(pwFile, `${text}\n`, null);
+      const r = await aq(folder, ["admin", "--issue-token", "--to", "panel", "--client", CLIENT, "--token-file", tokenFile, "--password-file", pwFile], { timeout: 30000 })
+        .catch((e) => ({ code: -1, stderr: String(e) }));
+      if (r?.code === 0) this.grant = { file: tokenFile, expires: Date.now() + GRANT_MS - GRANT_MARGIN };
+      else err = errText(r, "aq admin failed");
+    } catch (e) {
+      err = String(e?.message ?? e);
+    }
+    if (pwFile) exec("rm", ["-f", pwFile]).catch(() => null); // aq deletes it; this is for a failed run
+    if (this.ask?.id !== ask.id) return; // closed meanwhile
+    if (err) {
+      ask.busy = false; // the box stays, with aq's error under it
+      this.passwordMsg = err;
+      this.password.focus();
+      return cx.notify();
+    }
+    this.closePassword();
+    ask.run(cx);
+    cx.notify();
+  }
+  // The panel closing: end each grant (aq deletes the token file); an expired
+  // grant is cleaned by aq itself.
+  async close() {
+    const g = this.grant, folder = this.here ?? Object.keys(this.projects).find((f) => this.projects[f].queue);
+    this.grant = null;
+    if (g && folder) await aq(folder, ["admin", "--end-token", "--token-file", g.file], { timeout: 5000 }).catch(() => null);
+  }
+
   // A button's command: busy while it runs; its error output under the row.
   act(folder, id, args, cx) {
+    this.guard(folder, (cx) => this.runAct(folder, id, args, cx), cx);
+  }
+  runAct(folder, id, args, cx) {
     const key = `${folder}|${id}`;
     this.busy.add(key);
     delete this.errors[key];
     cx.spawn(async (cx) => {
-      const r = await aq(folder, args, { timeout: 120000 }).catch((e) => ({ code: -1, stderr: String(e) }));
+      const r = await aqUser(folder, this.grant.file, args, { timeout: 120000 }).catch((e) => ({ code: -1, stderr: String(e) }));
       this.busy.delete(key);
       if (r?.code !== 0) this.errors[key] = errText(r, `aq ${args[0]} failed`);
       else if (args[0] === "reject") this.reason.set_value("");
@@ -273,10 +388,13 @@ export default class Queue extends View {
   // `aq set <key> <value>` from the header; the error output shows under the
   // header. The project is read again at once, not at the next 30s.
   setOption(folder, args, cx) {
+    this.guard(folder, (cx) => this.runOption(folder, args, cx), cx);
+  }
+  runOption(folder, args, cx) {
     this.unattendedArmed = false;
     this.headerMsg = null;
     cx.spawn(async (cx) => {
-      const r = await aq(folder, args, { timeout: 60000 }).catch((e) => ({ code: -1, stderr: String(e) }));
+      const r = await aqUser(folder, this.grant.file, args, { timeout: 60000 }).catch((e) => ({ code: -1, stderr: String(e) }));
       if (r?.code !== 0) this.headerMsg = errText(r, "aq set failed");
       await this.load(cx);
     });
@@ -305,8 +423,11 @@ export default class Queue extends View {
   }
 
   startQueue(folder, cx) {
+    this.guard(folder, (cx) => this.runStart(folder, cx), cx);
+  }
+  runStart(folder, cx) {
     cx.spawn(async (cx) => {
-      const r = await aq(folder, ["ensure", "--start"]).catch((e) => ({ code: -1, stderr: String(e) }));
+      const r = await aqUser(folder, this.grant.file, ["ensure", "--start"]).catch((e) => ({ code: -1, stderr: String(e) }));
       this.footerMsg = r?.code === 0 ? null : errText(r, "aq ensure failed");
       await this.load(cx);
     });
@@ -541,6 +662,12 @@ export default class Queue extends View {
           .child(h_flex().gap(4).items_center().text_size(10.5).text_color(t.dim).child("max hours")
             .child(Input.new(this.maxHoursInput).w(48).h(22).px(6).rounded(5).bg(t.raised).text_size(11.5).text_color(t.foreground)))
           .when(stopped != null, (el) => el.child(div().id("unattended-stopped").tooltip(stoppedWhy).child(badge("⚠ stopped", t.ansi3))))))
+        .when(Boolean(this.ask), (el) => el.child(v_flex().gap(4).mx(14).mb(8).px(8).py(6).rounded(6).bg(t.accent + "1f")
+          .child(h_flex().gap(6).items_center()
+            .child(div().flex_none().text_size(11.5).text_color(t.accent).child(`aq password · ${this.name(this.ask.folder)}`))
+            .child(Input.new(this.password).flex_1().min_w(80).h(22).px(6).rounded(5).bg(t.raised).text_size(11.5).text_color(t.foreground))
+            .child(button("password-cancel", "Cancel", () => { this.closePassword(); })))
+          .when(Boolean(this.passwordMsg), (el) => el.child(div().text_size(11.5).line_height("16px").text_color(t.ansi1).whitespace_normal().child(this.passwordMsg)))))
         .when(this.unattendedArmed, (el) => el.child(h_flex().gap(6).mx(14).mb(8).px(8).py(5).items_center().rounded(6).bg(t.ansi3 + "1f")
           .child(div().flex_1().text_size(11.5).line_height("16px").text_color(t.ansi3).whitespace_normal().child("Unattended: proposed tasks will be approved automatically. Click mode again to confirm."))
           .child(button("unattended-cancel", "Cancel", () => { this.unattendedArmed = false; }))))
