@@ -14,9 +14,9 @@
 // and state, failures; a click opens it: the plan delta, the task's files (in
 // Preview), the agent working on it or its FAIL-<id> tab, and the buttons its
 // state allows. A command that fails shows its error output under the row.
-// Header: for the project you're in, a mode switch (attended / unattended; the
-// way to unattended takes a second click), an auto_merge switch and a max-hours
-// box, each an `aq set`, and a mark when unattended mode stopped itself.
+// Header: for the project you're in, auto_impl, auto_decide and auto_merge switches
+// (turning auto_impl or auto_decide on takes a second click; off takes one) and an
+// auto_impl max-hours box, each an `aq set`, and a mark when auto_impl stopped itself.
 // Footer: whether `aq run` serves the project (Start: `aq ensure --start`); free space
 // per machine and volume (this one's `diskwatch check --json`, each worker
 // machine's through `exec(…, { on })`, machines from `hc machine ls`); open, the
@@ -24,7 +24,7 @@
 // `diskwatch run` per machine (Start: `diskwatch ensure`); and Clean temp files
 // (lists what `diskwatch clean` would delete, then a second click deletes it
 // with `--yes`).
-// User-only buttons (approve, reject, keep, drop, the mode / auto_merge / max-hours
+// User-only buttons (approve, reject, keep, drop, the auto_impl / auto_decide / auto_merge / max-hours
 // switches, Start) need an admin grant (decisions 66–72): with none that is still
 // valid, the panel first asks for the aq password in a box under the header (shown
 // as dots; closed after 60s with no input, and the command is not run). The password
@@ -136,7 +136,8 @@ export default class Queue extends View {
     this.footerOpen = false;
     this.clean = {}; // machine -> { list, armed } after the first Clean click
     this.footerMsg = null;
-    this.unattendedArmed = false; // the first click on attended -> unattended; the second switches
+    this.autoImplArmed = false; // the first click on auto_impl off -> on; the second switches
+    this.autoDecideArmed = false; // the same for auto_decide
     this.headerMsg = null; // a header switch's error output, under the header
     this.grant = null; // { file, expires }: this process's one token file (aq's grants are not per project)
     this.tmp = null; // a private temp folder (mktemp -d, 0700) for the password and token files
@@ -185,7 +186,8 @@ export default class Queue extends View {
       if (this.hereFrom !== from) return;
       const here = fix((r?.stdout ?? "").trim() || from).replace(/\/+$/, "") || null;
       if (here === this.here) return;
-      this.unattendedArmed = false;
+      this.autoImplArmed = false;
+      this.autoDecideArmed = false;
       this.headerMsg = null;
       this.here = here === home() ? null : here;
       this.reload();
@@ -241,7 +243,7 @@ export default class Queue extends View {
   // The max-hours box shows the project's value; it takes a new one only when
   // the project's changed, so a half-typed number stays.
   syncMaxHours() {
-    const v = this.projects[this.here]?.data?.project?.unattended_max_hours;
+    const v = this.projects[this.here]?.data?.project?.auto_impl_max_hours;
     const text = v == null ? "" : String(v);
     if (text === this.maxHoursSynced) return;
     this.maxHoursSynced = text;
@@ -391,7 +393,8 @@ export default class Queue extends View {
     this.guard(folder, (cx) => this.runOption(folder, args, cx), cx);
   }
   runOption(folder, args, cx) {
-    this.unattendedArmed = false;
+    this.autoImplArmed = false;
+    this.autoDecideArmed = false;
     this.headerMsg = null;
     cx.spawn(async (cx) => {
       const r = await aqUser(folder, this.grant.file, args, { timeout: 60000 }).catch((e) => ({ code: -1, stderr: String(e) }));
@@ -401,11 +404,16 @@ export default class Queue extends View {
     cx.notify();
   }
 
-  // attended -> unattended takes two clicks (the first only asks); back takes one.
-  toggleMode(folder, queueMode, cx) {
-    if (queueMode === "unattended") return this.setOption(folder, ["set", "mode", "attended"], cx);
-    if (!this.unattendedArmed) { this.unattendedArmed = true; this.headerMsg = null; return cx.notify(); }
-    this.setOption(folder, ["set", "mode", "unattended"], cx);
+  // auto_impl / auto_decide: off -> on takes two clicks (the first only asks); back takes one.
+  toggleAutoImpl(folder, on, cx) {
+    if (on) return this.setOption(folder, ["set", "auto_impl", "off"], cx);
+    if (!this.autoImplArmed) { this.autoImplArmed = true; this.autoDecideArmed = false; this.headerMsg = null; return cx.notify(); }
+    this.setOption(folder, ["set", "auto_impl", "on"], cx);
+  }
+  toggleAutoDecide(folder, on, cx) {
+    if (on) return this.setOption(folder, ["set", "auto_decide", "off"], cx);
+    if (!this.autoDecideArmed) { this.autoDecideArmed = true; this.autoImplArmed = false; this.headerMsg = null; return cx.notify(); }
+    this.setOption(folder, ["set", "auto_decide", "on"], cx);
   }
 
   toggleAutoMerge(folder, on, cx) {
@@ -416,10 +424,10 @@ export default class Queue extends View {
   submitMaxHours(cx) {
     const folder = this.here, text = this.maxHoursInput.value().trim();
     if (!folder || !this.projects[folder]?.queue) return;
-    if (text === "") return this.setOption(folder, ["set", "unattended_max_hours", "off"], cx);
+    if (text === "") return this.setOption(folder, ["set", "auto_impl_max_hours", "off"], cx);
     const n = Number(text);
     if (!Number.isFinite(n) || n <= 0) { this.headerMsg = "Max hours must be a positive number (empty to clear)"; return cx.notify(); }
-    this.setOption(folder, ["set", "unattended_max_hours", String(n)], cx);
+    this.setOption(folder, ["set", "auto_impl_max_hours", String(n)], cx);
   }
 
   startQueue(folder, cx) {
@@ -510,8 +518,7 @@ export default class Queue extends View {
     const errorsShown = shownFolders.filter((f) => this.projects[f]?.error);
     // The header's switches: the project you're in, when it has a queue.
     const headP = hereP?.data?.project ?? null;
-    const queueMode = headP?.mode === "unattended" ? "unattended" : "attended";
-    const stopped = headP?.unattended_stopped ?? null;
+    const stopped = headP?.auto_impl_stopped ?? null;
     const stoppedWhy = stopped == null ? "" : typeof stopped === "string" ? stopped : (stopped.reason ?? JSON.stringify(stopped));
 
     // The lowest free space over every machine and volume.
@@ -654,21 +661,26 @@ export default class Queue extends View {
           .child(div().flex_1())
           .when(Boolean(worst), (el) => el.child(div().flex_none().text_size(10.5).text_color(levelColor(worst.level)).child(`${Math.round(worst.free_gib)} GiB`))))
         .when(Boolean(headP), (el) => el.child(h_flex().flex_wrap().gap(6).px(14).pb(8).items_center()
-          .child(button("mode-toggle", `mode: ${queueMode}`, (cx) => this.toggleMode(this.here, queueMode, cx),
-            queueMode === "unattended" || this.unattendedArmed ? t.ansi3 : null))
+          .child(button("auto-impl-toggle", `auto_impl: ${headP.auto_impl ? "on" : "off"}`, (cx) => this.toggleAutoImpl(this.here, Boolean(headP.auto_impl), cx),
+            headP.auto_impl || this.autoImplArmed ? t.ansi3 : null))
+          .child(button("auto-decide-toggle", `auto_decide: ${headP.auto_decide ? "on" : "off"}`, (cx) => this.toggleAutoDecide(this.here, Boolean(headP.auto_decide), cx),
+            headP.auto_decide || this.autoDecideArmed ? t.ansi3 : null))
           .child(button("auto-merge-toggle", `auto_merge: ${headP.auto_merge ? "on" : "off"}`, (cx) => this.toggleAutoMerge(this.here, Boolean(headP.auto_merge), cx)))
           .child(h_flex().gap(4).items_center().text_size(10.5).text_color(t.dim).child("max hours")
             .child(Input.new(this.maxHoursInput).w(48).h(22).px(6).rounded(5).bg(t.raised).text_size(11.5).text_color(t.foreground)))
-          .when(stopped != null, (el) => el.child(div().id("unattended-stopped").tooltip(stoppedWhy).child(badge("⚠ stopped", t.ansi3))))))
+          .when(stopped != null, (el) => el.child(div().id("auto-impl-stopped").tooltip(stoppedWhy).child(badge("⚠ stopped", t.ansi3))))))
         .when(Boolean(this.ask), (el) => el.child(v_flex().gap(4).mx(14).mb(8).px(8).py(6).rounded(6).bg(t.accent + "1f")
           .child(h_flex().gap(6).items_center()
             .child(div().flex_none().text_size(11.5).text_color(t.accent).child(`aq password · ${this.name(this.ask.folder)}`))
             .child(Input.new(this.password).flex_1().min_w(80).h(22).px(6).rounded(5).bg(t.raised).text_size(11.5).text_color(t.foreground))
             .child(button("password-cancel", "Cancel", () => { this.closePassword(); })))
           .when(Boolean(this.passwordMsg), (el) => el.child(div().text_size(11.5).line_height("16px").text_color(t.ansi1).whitespace_normal().child(this.passwordMsg)))))
-        .when(this.unattendedArmed, (el) => el.child(h_flex().gap(6).mx(14).mb(8).px(8).py(5).items_center().rounded(6).bg(t.ansi3 + "1f")
-          .child(div().flex_1().text_size(11.5).line_height("16px").text_color(t.ansi3).whitespace_normal().child("Unattended: proposed tasks will be approved automatically. Click mode again to confirm."))
-          .child(button("unattended-cancel", "Cancel", () => { this.unattendedArmed = false; }))))
+        .when(this.autoImplArmed, (el) => el.child(h_flex().gap(6).mx(14).mb(8).px(8).py(5).items_center().rounded(6).bg(t.ansi3 + "1f")
+          .child(div().flex_1().text_size(11.5).line_height("16px").text_color(t.ansi3).whitespace_normal().child("auto_impl: proposed tasks will be approved automatically. Click auto_impl again to confirm."))
+          .child(button("auto-impl-cancel", "Cancel", () => { this.autoImplArmed = false; }))))
+        .when(this.autoDecideArmed, (el) => el.child(h_flex().gap(6).mx(14).mb(8).px(8).py(5).items_center().rounded(6).bg(t.ansi3 + "1f")
+          .child(div().flex_1().text_size(11.5).line_height("16px").text_color(t.ansi3).whitespace_normal().child("auto_decide: design will decide on its own while you're away. Click auto_decide again to confirm."))
+          .child(button("auto-decide-cancel", "Cancel", () => { this.autoDecideArmed = false; }))))
         .when(Boolean(this.headerMsg), (el) => el.child(div().mx(14).mb(8).px(8).py(5).rounded(6).bg(t.ansi1 + "1f").text_size(11.5)
           .line_height("16px").text_color(t.ansi1).whitespace_normal().child(this.headerMsg))))
       .child(h_flex().flex_wrap().min_h(30).gap(2).px(8).pt(5).items_center().text_size(11.5)
