@@ -146,7 +146,8 @@ export default class Queue extends View {
     this.passwordMsg = null; // aq's error output, under the password box
     this.password = InputState.new({ placeholder: "aq password" });
     this.password.set_masked(true); // drawn as dots
-    this.password.on("submit", (_e, cx) => this.submitPassword(cx));
+    // The event's cx is not valid after an await: run the whole password flow in a spawned one.
+    this.password.on("submit", (_e, cx) => cx.spawn(async (cx) => this.submitPassword(cx)));
     this.password.on("change", () => { if (this.ask) this.ask.typed = Date.now(); });
     this.maxHoursInput = InputState.new({ placeholder: "off" });
     this.maxHoursInput.on("submit", (_e, cx) => this.submitMaxHours(cx));
@@ -377,13 +378,20 @@ export default class Queue extends View {
     const key = `${folder}|${id}`;
     this.busy.add(key);
     delete this.errors[key];
-    cx.spawn(async (cx) => {
-      const r = await aqUser(folder, this.grant.file, args, { timeout: 120000 }).catch((e) => ({ code: -1, stderr: String(e) }));
+    try {
+      const tokenFile = this.grant.file;
+      cx.spawn(async (cx) => {
+        const r = await aqUser(folder, tokenFile, args, { timeout: 120000 }).catch((e) => ({ code: -1, stderr: String(e) }));
+        this.busy.delete(key);
+        if (r?.code !== 0) this.errors[key] = errText(r, `aq ${args[0]} failed`);
+        else if (args[0] === "reject") this.reason.set_value("");
+        await this.load(cx);
+      });
+    } catch (e) {
+      // The command did not start: not stuck on Running…, the error shows under the row.
       this.busy.delete(key);
-      if (r?.code !== 0) this.errors[key] = errText(r, `aq ${args[0]} failed`);
-      else if (args[0] === "reject") this.reason.set_value("");
-      await this.load(cx);
-    });
+      this.errors[key] = String(e?.message ?? e);
+    }
     cx.notify();
   }
 
