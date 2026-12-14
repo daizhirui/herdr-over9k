@@ -463,16 +463,14 @@ export default class Queue extends View {
     });
   }
 
-  // A file in Over9k's Preview, else the system's viewer. preview.sh sends it to
-  // the space of the folder it runs in, and a space that isn't shown only keeps
-  // it: so it runs in the shown space's folder (one on another computer, or
-  // with no folder, can't take it: the system's viewer).
-  previewFile(path) {
+  // A note file in Obsidian (obsidian://open?path=<absolute path>), else the
+  // system's viewer on the file itself. The URL is one argument of exec, no shell.
+  openInObsidian(path) {
+    const url = `obsidian://open?path=${encodeURIComponent(path)}`;
+    const ok = (r) => r?.code === 0;
     const viewer = () => exec("open", [path]).catch(() => exec("xdg-open", [path]).catch(() => null));
-    const shown = spaces().find((x) => x.active);
-    if (!findNode(layout(), "preview") || !shown?.folder || shown.machine) return viewer();
-    exec("sh", [`${appHome()}/mods/over9k-preview/preview.sh`, `file://${path}`, "side"], { cwd: shown.folder })
-      .then((r) => { if (r?.code !== 0) viewer(); }, viewer);
+    const linux = () => exec("xdg-open", [url]).then((r) => { if (!ok(r)) return viewer(); }, viewer);
+    exec("open", [url]).then((r) => { if (!ok(r)) return linux(); }, linux);
   }
 
   // The agent's terminal, or the failed worker's FAIL-<id> tab.
@@ -584,10 +582,10 @@ export default class Queue extends View {
           .when(Boolean(resolver), (el) => el.child(h_flex().flex_wrap().gap(4).items_center().text_size(11.5).text_color(t.muted)
             .child(div().child("Resolve card"))
             .child(resolverCard
-              ? link(`resolver-${key}`, `${resolver.id}${resolver.status ? ` (${resolver.status})` : ""}`, () => this.previewFile(resolverCard))
+              ? link(`resolver-${key}`, `${resolver.id}${resolver.status ? ` (${resolver.status})` : ""}`, () => this.openInObsidian(resolverCard))
               : div().text_color(t.foreground).child(`${resolver.id}${resolver.status ? ` (${resolver.status})` : ""}`))))
           .when(files.length > 0, (el) => el.child(h_flex().flex_wrap().gap(2)
-            .children(files.map(([k, path]) => link(`file-${key}-${k}`, FILE_LABELS[k] ?? k, () => this.previewFile(path))))))
+            .children(files.map(([k, path]) => link(`file-${key}-${k}`, FILE_LABELS[k] ?? k, () => this.openInObsidian(path))))))
           .when(Boolean(agent) || Boolean(fail), (el) => el.child(h_flex().flex_wrap().gap(2)
             .when(Boolean(agent), (el) => el.child(link(`agent-${key}`, `Go to ${agent.field.replace("_", " ")} (${agent.terminal})`, () => this.goTerminal(agent.terminal))))
             .when(Boolean(fail), (el) => el.child(link(`fail-${key}`, `Go to ${FAIL}${task.id}`, () => this.goTab(fail))))))
