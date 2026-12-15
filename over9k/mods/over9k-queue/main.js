@@ -42,6 +42,13 @@
 // `aq usage --by-role --json` (with `--since 24h` while "Last 24 hours" is on):
 // a row per role with its share of the queue's output tokens, and its tokens per
 // model (input, cache write, cache read, output). Read only.
+// Task graph (decision 155): a List | Graph switch next to the tabs. Graph runs `aq graph --json`
+// (with `--all` while the "All tasks" switch is on) per shown project and draws each row's
+// `col`, `lanes_in` and `lanes_out` as cells of thin divs (nodes, vertical lines, elbows where a
+// lane merges in or forks out); at the right of a row: its label (<set_id>-<task_id>), the
+// state in decision 149's colours, the title, `dep <id> (not shown)` for `hidden`, and a bracket
+// marked tsNNN beside each run of neighbouring rows of one task set. The daemon routes the
+// lines; the panel only draws what it is given.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
@@ -154,6 +161,10 @@ export default class Queue extends View {
     this.here = null; // the project you're in (a main checkout), or null
     this.hereFrom = null;
     this.projects = {}; // folder -> { queue: bool, data: aq status --json, error }
+    try { this.view = localStorage.getItem("queue.view") === "graph" ? "graph" : "list"; } catch { this.view = "list"; }
+    try { this.graphAll = localStorage.getItem("queue.graphAll") === "1"; } catch { this.graphAll = false; }
+    this.graphs = {}; // folder -> { all, data: aq graph --json } or { all, error }
+    this.graphSeq = 0; // a newer read makes an older one's answer stale
     this.open = null; // "folder|id" of the opened row
     this.doneOpen = false;
     this.errors = {}; // "folder|id" -> a failed command's error output
@@ -273,6 +284,41 @@ export default class Queue extends View {
     this.syncMaxHours();
     cx.notify();
     if (this.roleOpen) cx.spawn(async (cx) => this.loadRoleUsage(cx));
+    if (this.view === "graph") await this.loadGraph(cx);
+  }
+
+  // The projects the panel shows: the one you're in, or (All) every one with a queue.
+  shownFolders() {
+    if (this.mode === "here" && this.here) return [this.here];
+    return Object.keys(this.projects).filter((f) => this.projects[f].queue);
+  }
+
+  // The task graph of each shown project: `aq graph --json` (--all with the switch on).
+  // Run on every load while Graph is shown, and on the switches.
+  async loadGraph(cx) {
+    if (checking()) return;
+    const seq = ++this.graphSeq, all = this.graphAll;
+    const folders = this.shownFolders().filter((f) => this.projects[f]?.queue);
+    const got = await Promise.all(folders.map(async (folder) => {
+      const r = await aq(folder, ["graph", "--json", ...(all ? ["--all"] : [])], { timeout: 30000 }).catch((e) => ({ code: -1, stderr: String(e) }));
+      const data = r?.code === 0 ? parse(r.stdout) : null;
+      return [folder, Array.isArray(data?.rows) ? { all, data } : { all, error: errText(r, "aq graph failed") }];
+    }));
+    if (seq !== this.graphSeq) return;
+    this.graphs = Object.fromEntries(got);
+    cx.notify();
+  }
+
+  setView(view, cx) {
+    this.view = view;
+    try { localStorage.setItem("queue.view", view); } catch {}
+    if (view === "graph") cx.spawn(async (cx) => this.loadGraph(cx));
+  }
+  setGraphAll(on, cx) {
+    this.graphAll = on;
+    try { localStorage.setItem("queue.graphAll", on ? "1" : "0"); } catch {}
+    this.graphs = {};
+    cx.spawn(async (cx) => this.loadGraph(cx));
   }
 
   // The max-hours box shows the project's value; it takes a new one only when
@@ -330,6 +376,7 @@ export default class Queue extends View {
   setMode(mode) {
     this.mode = mode;
     try { localStorage.setItem("queue.mode", mode); } catch {}
+    if (this.view === "graph") this.reload(); // the load reads the graph of the projects now shown
   }
 
   // The admin grant: a user-only button runs at once while this process holds a
@@ -595,7 +642,7 @@ export default class Queue extends View {
     const hereP = this.here ? this.projects[this.here] : null;
     const showHere = this.mode === "here" && Boolean(this.here);
     // All: pinned projects with a queue, and the one you're in.
-    const shownFolders = showHere ? [this.here] : Object.keys(this.projects).filter((f) => this.projects[f].queue);
+    const shownFolders = this.shownFolders();
     const rows = shownFolders.flatMap((f) => (this.projects[f]?.data?.tasks ?? []).map((task, _i, all) => ({ task, folder: f, project: this.projects[f].data.project, tasks: all })));
     const groups = Object.fromEntries(GROUPS.map(([k]) => [k, []]));
     for (const r of rows) groups[groupOf(r.task, r.project, r.tasks)].push(r);
@@ -624,7 +671,7 @@ export default class Queue extends View {
     const tab = (key, label, on, fn) => div().id(`tab-${key}`).h(20).px(7).flex_none().flex().items_center().rounded(5).cursor_pointer()
       .text_color(on ? t.foreground : t.muted).when(on, (el) => el.bg(t.raised))
       .hover((s) => s.bg(t.hover).text_color(t.foreground))
-      .on_click((_e, cx) => { fn(); cx.notify(); }).child(label);
+      .on_click((_e, cx) => { fn(cx); cx.notify(); }).child(label);
     const button = (id, label, fn, color) => div().id(id).h(22).px(8).flex_none().flex().items_center().rounded(5).cursor_pointer()
       .border_1().border_color(color ?? t.border).text_size(11.5).text_color(color ?? t.foreground)
       .hover((s) => s.bg(t.hover)).on_click((_e, cx) => { cx.stop_propagation(); fn(cx); cx.notify(); }).child(label);
@@ -723,6 +770,75 @@ export default class Queue extends View {
           .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(11).flex_none()))
         .child(div().child(label)).child(div().text_color(t.muted).child(String(list.length)));
       return [head, ...(folded ? [] : list.map(row))];
+    };
+
+    // Task graph (decision 155). A row is a strip of cells, one per column; a cell is two thin
+    // lines' worth of divs: the top half is `lanes_in[c]` (a line from above), the bottom half
+    // `lanes_out[c]` (a line below), and a horizontal bar at mid-height joins the node's column
+    // to each column that merges in (a `lanes_in` lane ending at this node) or forks out (a
+    // `lanes_out` lane that starts here).
+    const ROW = 24, LINE = 2, MAX_CELL = 14, MIN_CELL = 8, LANES_WIDTH = 176; // the strip of lanes shrinks its cells to fit LANES_WIDTH
+    const LANE_COLORS = [t.ansi4, t.ansi5, t.ansi2, t.ansi3, t.ansi6, t.ansi1];
+    const laneColor = (c) => LANE_COLORS[c % LANE_COLORS.length];
+    const graphRow = (folder, g, cols, i, rows) => {
+      const CELL = Math.max(MIN_CELL, Math.min(MAX_CELL, Math.floor(LANES_WIDTH / cols))), NODE = Math.min(9, CELL - 1);
+      const n = g.col ?? 0, lin = g.lanes_in ?? [], lout = g.lanes_out ?? [];
+      const merges = [], forks = [];
+      for (let c = 0; c < cols; c++) {
+        if (c === n) continue;
+        if (lin[c] != null && lin[c] === g.id) merges.push(c);
+        else if (lin[c] == null && lout[c] != null) forks.push(c);
+      }
+      const ends = [...merges, ...forks];
+      const lo = Math.min(n, ...ends), hi = Math.max(n, ...ends);
+      const mid = ROW / 2, x0 = (CELL - LINE) / 2;
+      const [nodeColor, nodeStyle] = statusColor(g.status);
+      const cells = [];
+      for (let c = 0; c < cols; c++) {
+        const color = laneColor(c);
+        let cell = div().relative().flex_none().w(CELL).h(ROW);
+        if (lin[c] != null) cell = cell.child(div().absolute().left(x0).top(0).w(LINE).h(mid + LINE / 2).bg(color)); // from above
+        if (lout[c] != null) cell = cell.child(div().absolute().left(x0).top(mid - LINE / 2).w(LINE).h(mid + LINE / 2).bg(color)); // below
+        // The bar between the node's column and the lane at its far end, in that lane's colour:
+        // a half cell lies left of the node's centre when it is at or left of it.
+        if (lo !== hi && c > lo && c <= hi) cell = cell.child(div().absolute().left(0).top(mid - LINE / 2).w(CELL / 2 + LINE / 2).h(LINE).bg(c <= n ? laneColor(lo) : laneColor(hi)));
+        if (lo !== hi && c >= lo && c < hi) cell = cell.child(div().absolute().left(CELL / 2 - LINE / 2).top(mid - LINE / 2).w(CELL / 2 + LINE / 2).h(LINE).bg(c < n ? laneColor(lo) : laneColor(hi)));
+        if (c === n) {
+          const dot = div().absolute().left((CELL - NODE) / 2).top((ROW - NODE) / 2).size(NODE).rounded(NODE / 2).border_1().border_color(nodeColor);
+          cell = cell.child(nodeStyle === "fill" ? dot.bg(nodeColor) : dot.bg(t.background));
+        }
+        cells.push(cell);
+      }
+      // The task set's bracket: one per run of neighbouring rows of the same set, tsNNN on its middle row.
+      const same = (j) => j >= 0 && j < rows.length && g.set_id != null && rows[j].set_id === g.set_id;
+      const first = g.set_id != null && !same(i - 1), last = g.set_id != null && !same(i + 1);
+      let from = i, to = i;
+      while (same(from - 1)) from--;
+      while (same(to + 1)) to++;
+      const bracket = div().flex_none().w(7).h(ROW).when(g.set_id != null, (el) => el.border_r(1).border_color(t.muted)
+        .when(first, (el) => el.border_t(1)).when(last, (el) => el.border_b(1)));
+      const hidden = Array.isArray(g.hidden) ? g.hidden : [];
+      return h_flex().id(`graph-${folder}|${g.id}`).h(ROW).flex_none().items_center().gap(6)
+        .child(h_flex().flex_none().h(ROW).children(cells))
+        .child(div().flex_none().text_size(11.5).text_color(t.dim).child(g.label ?? g.id))
+        .child(badge(g.status ?? "?", ...statusColor(g.status)))
+        .child(div().id(`graph-title-${folder}|${g.id}`).flex_1().min_w(0).truncate().text_size(12.5).tooltip(g.title ?? g.id).child(g.title || g.id))
+        .when(hidden.length > 0, (el) => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child(`dep ${hidden.join(", ")} (not shown)`)))
+        .child(bracket)
+        .child(div().flex_none().w(44).text_size(10.5).text_color(t.dim).child(g.set_id != null && i === from + Math.floor((to - from) / 2) ? g.set_id : ""));
+    };
+    const graphBlocks = () => {
+      const blocks = [];
+      for (const f of shownFolders) {
+        const gr = this.graphs[f], rows2 = gr?.data?.rows ?? [];
+        const cols = Math.max(1, ...rows2.map((g) => Math.max((g.col ?? 0) + 1, ...[g.lanes_in, g.lanes_out].map((l) => (l ?? []).reduce((a, x, c) => (x != null ? c + 1 : a), 0)))));
+        if (shownFolders.length > 1) blocks.push(div().mt(6).px(8).h(26).flex().items_center().text_size(11).text_color(t.dim).child(this.name(f)));
+        if (gr?.error) blocks.push(div().mx(8).my(4).px(8).py(5).rounded(6).bg(t.ansi1 + "1f").text_size(11.5).text_color(t.ansi1).whitespace_normal().child(gr.error));
+        else if (!gr) blocks.push(div().px(8).py(6).text_size(11.5).text_color(t.dim).child("Loading…"));
+        else if (!rows2.length) blocks.push(div().px(8).py(6).text_size(12).text_color(t.dim).child("No tasks"));
+        else blocks.push(v_flex().px(8).pt(4).children(rows2.map((g, i) => graphRow(f, g, cols, i, rows2))));
+      }
+      return blocks;
     };
 
     // Footer: the queue process, disk space per machine, agent folders, cleanup.
@@ -832,14 +948,18 @@ export default class Queue extends View {
           .line_height("16px").text_color(t.ansi1).whitespace_normal().child(this.headerMsg))))
       .child(h_flex().flex_wrap().min_h(30).gap(2).px(8).pt(5).items_center().text_size(11.5)
         .when(Boolean(this.here), (el) => el.child(tab("here", this.name(this.here), showHere, () => this.setMode("here"))))
-        .child(tab("all", "All", !showHere, () => this.setMode("all"))))
+        .child(tab("all", "All", !showHere, () => this.setMode("all")))
+        .child(div().flex_1())
+        .child(tab("view-list", "List", this.view === "list", (cx) => this.setView("list", cx)))
+        .child(tab("view-graph", "Graph", this.view === "graph", (cx) => this.setView("graph", cx)))
+        .when(this.view === "graph", (el) => el.child(div().id("graph-all").tooltip("Also the tasks that ended more than 24 hours ago and the archived ones (aq graph --all)").child(tab("graph-all-sw", "All tasks", this.graphAll, (cx) => this.setGraphAll(!this.graphAll, cx))))))
       .child(v_flex().id("queue-scroll").flex_1().min_h(0).overflow_y_scrollbar().px(8).pb(8)
         .when(noQueue, (el) => el.child(div().px(8).py(6).text_size(12).text_color(t.dim).child(`此项目没有队列(no ${CONFIG} in ${this.name(this.here)})`)))
         .children(errorsShown.map((f) => div().mx(8).my(4).px(8).py(5).rounded(6).bg(t.ansi1 + "1f").text_size(11.5).text_color(t.ansi1).whitespace_normal()
           .child(`${this.name(f)}: ${this.projects[f].error}`)))
-        .when(!noQueue && !rows.length && !errorsShown.length, (el) => el.child(div().px(8).py(6).text_size(12).text_color(t.dim)
+        .when(this.view === "list" && !noQueue && !rows.length && !errorsShown.length, (el) => el.child(div().px(8).py(6).text_size(12).text_color(t.dim)
           .child(shownFolders.length ? "No tasks" : "No pinned project has a queue")))
-        .children(GROUPS.flatMap(([k, label]) => section(k, label))))
+        .children(this.view === "graph" ? (noQueue ? [] : graphBlocks()) : GROUPS.flatMap(([k, label]) => section(k, label))))
       .when(Boolean(this.queueFolder()), (el) => el.child(roleBlock()))
       .child(footer());
   }
