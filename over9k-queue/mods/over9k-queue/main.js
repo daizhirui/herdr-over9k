@@ -28,7 +28,10 @@
 // ended, not yet accepted or reverted), the one that ended first first. A row has Accept
 // (`aq accept <id>`) and Revert: it runs `aq revert <id> --list --json` and shows the
 // list of what would be taken back; Confirm then runs `aq revert <id> --yes`. A
-// reverted task is in Done.
+// reverted task is in Done. Decision 158: each To-review row has a checkbox; the group's head
+// has an All checkbox and `Accept selected (N)` (off at 0), which runs one
+// `aq accept <id>...` per project with every ticked task. After a refresh a task no longer in
+// To review is un-ticked.
 // User-only buttons (approve, reject, keep, drop, accept, revert, the auto_impl / auto_decide / auto_merge / max-hours
 // switches, Start) need an admin grant (decisions 66–72): with none that is still
 // valid, the panel first asks for the aq password in a box under the header (shown
@@ -187,6 +190,7 @@ export default class Queue extends View {
     this.ask = null; // the open password box: { folder, run, id, busy }
     this.askSeq = 0;
     this.revertPlan = null; // a Revert's list, waiting for Confirm: { key, folder, id, plan }
+    this.picked = new Set(); // the ticked To-review rows, `${folder}|${id}` (decision 158)
     this.passwordMsg = null; // aq's error output, under the password box
     this.password = InputState.new({ placeholder: "aq password" });
     this.password.set_masked(true); // drawn as dots
@@ -281,10 +285,18 @@ export default class Queue extends View {
       next[folder] = data ? { queue: true, data, checkedAt: Date.now() } : { queue: true, error: errText(r, "aq status failed") };
     }));
     this.projects = next;
+    this.prunePicked();
     this.syncMaxHours();
     cx.notify();
     if (this.roleOpen) cx.spawn(async (cx) => this.loadRoleUsage(cx));
     if (this.view === "graph") await this.loadGraph(cx);
+  }
+
+  // Decision 158: a ticked task that is no longer in To review (accepted, reverted, ...) is un-ticked.
+  prunePicked() {
+    const keep = new Set();
+    for (const [folder, p] of Object.entries(this.projects)) for (const task of p.data?.tasks ?? []) if (task.to_review) keep.add(`${folder}|${task.id}`);
+    for (const k of [...this.picked]) if (!keep.has(k)) this.picked.delete(k);
   }
 
   // The projects the panel shows: the one you're in, or (All) every one with a queue.
@@ -491,6 +503,36 @@ export default class Queue extends View {
     cx.notify();
   }
 
+  // Decision 158: `aq accept <id>...` with every ticked task, one command per project.
+  acceptPicked(rows, cx) {
+    const by = new Map();
+    for (const r of rows) {
+      const key = `${r.folder}|${r.task.id}`;
+      if (this.picked.has(key) && !this.busy.has(key)) by.set(r.folder, [...(by.get(r.folder) ?? []), r.task.id]);
+    }
+    if (by.size === 0) return;
+    const [first] = by.keys();
+    this.guard(first, (cx) => this.runAcceptPicked(by, cx), cx);
+  }
+  runAcceptPicked(by, cx) {
+    const tokenFile = this.grant.file;
+    for (const [folder, ids] of by) {
+      const keys = ids.map((id) => `${folder}|${id}`);
+      for (const k of keys) { this.busy.add(k); delete this.errors[k]; }
+      try {
+        cx.spawn(async (cx) => {
+          const r = await aqUser(folder, tokenFile, ["accept", ...ids], { timeout: 120000 }).catch((e) => ({ code: -1, stderr: String(e) }));
+          for (const k of keys) this.busy.delete(k);
+          if (r?.code !== 0) { const msg = errText(r, "aq accept failed"); for (const k of keys) this.errors[k] = msg; }
+          await this.load(cx);
+        });
+      } catch (e) {
+        for (const k of keys) { this.busy.delete(k); this.errors[k] = String(e?.message ?? e); }
+      }
+    }
+    cx.notify();
+  }
+
   // Revert, first half: `aq revert <id> --list --json` (never asks, changes nothing);
   // its list shows under the row, and Confirm runs the second half (`--yes`).
   revertList(folder, id, cx) {
@@ -675,6 +717,10 @@ export default class Queue extends View {
     const button = (id, label, fn, color) => div().id(id).h(22).px(8).flex_none().flex().items_center().rounded(5).cursor_pointer()
       .border_1().border_color(color ?? t.border).text_size(11.5).text_color(color ?? t.foreground)
       .hover((s) => s.bg(t.hover)).on_click((_e, cx) => { cx.stop_propagation(); fn(cx); cx.notify(); }).child(label);
+    // Decision 158: a tick box (a bordered square, a tick inside when on); the click does not open the row.
+    const checkbox = (id, on, fn) => div().id(id).size(14).flex_none().flex().items_center().justify_center().rounded(3).border_1().cursor_pointer()
+      .border_color(on ? t.accent : t.muted).text_size(10).text_color(t.background).when(on, (el) => el.bg(t.accent))
+      .on_click((_e, cx) => { cx.stop_propagation(); fn(cx); cx.notify(); }).child(on ? "✓" : "");
     const link = (id, label, fn) => div().id(id).px(5).py(1).rounded(4).cursor_pointer().text_size(11.5).text_color(t.accent)
       .hover((s) => s.bg(t.hover)).on_click((_e, cx) => { cx.stop_propagation(); fn(); }).child(label);
 
@@ -721,6 +767,9 @@ export default class Queue extends View {
         .child(h_flex().id(`head-${key}`).min_h(28).px(8).gap(7).items_center().rounded(8).cursor_pointer()
           .hover((s) => s.bg(t.hover))
           .on_click((_e, cx) => { this.open = opened ? null : key; this.revertPlan = null; cx.notify(); })
+          .when(Boolean(task.to_review), (el) => el.child(checkbox(`pick-${key}`, this.picked.has(key), (cx) => {
+            if (this.picked.has(key)) this.picked.delete(key); else this.picked.add(key);
+          })))
           .child(div().flex_none().text_size(11.5).text_color(t.dim).child(shownId(task)))
           .child(div().flex_1().min_w(0).truncate().text_size(12.5).child(task.title || task.id))
           .when(Boolean(task.set_review_state) && task.set_review_round != null, (el) => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child(`第 ${task.set_review_round} 轮`)))
@@ -765,10 +814,18 @@ export default class Queue extends View {
       const list = k === "review" ? [...groups[k]].sort((a, b) => endedAt(a.task) - endedAt(b.task))
         : k === "done" ? [...groups[k]].sort((a, b) => idNum(b.task) - idNum(a.task)) : groups[k], folded = k === "done" && !this.doneOpen;
       if (!list.length) return [];
+      const pickedN = k === "review" ? list.filter((r) => this.picked.has(`${r.folder}|${r.task.id}`)).length : 0;
       const head = h_flex().id(`sec-${k}`).h(26).mt(6).px(8).gap(7).items_center().text_size(11).text_color(t.dim)
         .when(k === "done", (el) => el.rounded(7).cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => { this.doneOpen = !this.doneOpen; cx.notify(); })
           .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(11).flex_none()))
-        .child(div().child(label)).child(div().text_color(t.muted).child(String(list.length)));
+        .when(k === "review", (el) => el.child(checkbox("pick-all", pickedN === list.length, () => {
+          const all = pickedN === list.length;
+          for (const r of list) { const key = `${r.folder}|${r.task.id}`; if (all) this.picked.delete(key); else this.picked.add(key); }
+        })))
+        .child(div().child(label)).child(div().text_color(t.muted).child(String(list.length)))
+        .when(k === "review", (el) => el.child(div().flex_1()).child(pickedN > 0
+          ? button("accept-selected", `Accept selected (${pickedN})`, (cx) => this.acceptPicked(list, cx), t.accent)
+          : div().id("accept-selected").h(22).px(8).flex_none().flex().items_center().rounded(5).border_1().border_color(t.border).text_size(11.5).text_color(t.dim).child("Accept selected (0)")));
       return [head, ...(folded ? [] : list.map(row))];
     };
 
