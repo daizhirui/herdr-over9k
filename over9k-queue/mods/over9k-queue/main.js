@@ -10,7 +10,7 @@
 // Two tabs: the project you're in (its repo's main checkout, if it has
 // `.agent/queue.json`), and All (the sidebar's pinned projects that have one,
 // and the one you're in; each row names its project).
-// Groups: Needs you, 待审(自动批准) (to-review), 方案审核 (set review), In progress, Drafts, Done (folded). A row: id, title, role
+// Groups: Needs you, Blocked (with its reason), 待审(自动批准) (to-review), 方案审核 (set review), In progress, Drafts, Done (folded). A row: id, title, role
 // and state, failures; a click opens it: the plan delta, the task's files (in
 // Preview), the agent working on it or its FAIL-<id> tab, and the buttons its
 // state allows. A command that fails shows its error output under the row.
@@ -82,18 +82,21 @@ const errText = (r, fallback) => ((r?.stderr ?? "").trim() || (r?.stdout ?? "").
 // project doesn't merge on its own (auto_merge off); exp tasks end at verified,
 // review tasks at reviewed.
 const GROUPS = [
-  ["need", "Needs you"], ["review", "待审(自动批准)"], ["setreview", "方案审核"], ["active", "In progress"], ["draft", "Drafts"], ["done", "Done"],
+  ["need", "Needs you"], ["blocked", "Blocked"], ["review", "待审(自动批准)"], ["setreview", "方案审核"], ["active", "In progress"], ["draft", "Drafts"], ["done", "Done"],
 ];
 // A verified task whose merge conflicted waits for you even with auto_merge on,
 // until a resolve card exists (resolved_by, or a task that resolves it and
 // isn't over yet): then design has written it and the task stays where it was.
 const isOver = (task) => task.status === "merged" || task.status === "dropped" || task.status === "reverted";
 const endedAt = (task) => Date.parse(task.ended_at ?? "") || 0;
+// Decision 156: the Done group lists the newest first: ids compared by their number (t9 < t10), not as text.
+const idNum = (task) => Number(String(task.id ?? "").replace(/\D+/g, "")) || 0;
 function groupOf(task, project, tasks = []) {
   const s = task.status;
   if (task.to_review) return "review"; // auto-approved, ended, not yet accepted or reverted (decision 145)
   if (task.set_review_state) return "setreview"; // a plan-review round is running (decision 146)
   if (s === "proposed" || s === "proposed-drop" || s === "failed") return "need";
+  if (s === "blocked") return "blocked"; // decision 154: its own group, each row shows blocked_reason
   if (s === "verified" && task.role !== "exp" && task.merge_conflict && !task.resolved_by
     && !tasks.some((x) => x.resolves === task.id && !isOver(x))) return "need";
   if (s === "verified") return task.role === "exp" ? "done" : project?.auto_merge ? "active" : "need";
@@ -681,6 +684,8 @@ export default class Queue extends View {
           .when(conflict, (el) => el.child(badge("merge conflict", t.ansi1)))
           .when(Boolean(repo), (el) => el.child(div().flex_none().max_w(80).truncate().text_size(10.5).text_color(t.dim).child(repo)))
           .when(this.mode === "all", (el) => el.child(div().flex_none().max_w(90).truncate().text_size(10.5).text_color(t.muted).child(this.name(folder)))))
+        .when(task.status === "blocked", (el) => el.child(div().id(`why-${key}`).px(8).pb(5).pl(30).text_size(11.5).line_height("16px")
+          .text_color(task.blocked_reason ? t.ansi3 : t.dim).whitespace_normal().child(task.blocked_reason || "没有写原因")))
         .when(opened, (el) => el.child(v_flex().px(10).pb(8).gap(6)
           .when(Boolean(task.plan_delta), (el) => el.child(div().px(8).py(6).rounded(6).bg(t.background).text_size(11.5).line_height("16px")
             .text_color(t.muted).whitespace_normal().child(task.plan_delta)))
@@ -710,7 +715,8 @@ export default class Queue extends View {
     };
 
     const section = (k, label) => {
-      const list = k === "review" ? [...groups[k]].sort((a, b) => endedAt(a.task) - endedAt(b.task)) : groups[k], folded = k === "done" && !this.doneOpen;
+      const list = k === "review" ? [...groups[k]].sort((a, b) => endedAt(a.task) - endedAt(b.task))
+        : k === "done" ? [...groups[k]].sort((a, b) => idNum(b.task) - idNum(a.task)) : groups[k], folded = k === "done" && !this.doneOpen;
       if (!list.length) return [];
       const head = h_flex().id(`sec-${k}`).h(26).mt(6).px(8).gap(7).items_center().text_size(11).text_color(t.dim)
         .when(k === "done", (el) => el.rounded(7).cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => { this.doneOpen = !this.doneOpen; cx.notify(); })
