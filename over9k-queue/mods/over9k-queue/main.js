@@ -179,6 +179,7 @@ export default class Queue extends View {
     this.graphs = {}; // folder -> { all, data: aq graph --json } or { all, error }
     this.graphSeq = 0; // a newer read makes an older one's answer stale
     this.open = null; // "folder|id" of the opened row
+    this.graphOpen = {}; // folder -> id of the task selected in that project's graph (decision 169)
     this.doneOpen = false;
     this.errors = {}; // "folder|id" -> a failed command's error output
     this.busy = new Set(); // "folder|id" while its command runs
@@ -763,37 +764,18 @@ export default class Queue extends View {
       return [];
     };
 
-    const row = (r) => {
-      const { task, folder, tasks, project: proj } = r, machine = machineLabel(task, proj), key = `${folder}|${task.id}`, opened = this.open === key;
+    // What an opened task shows (the list's expanded row, and the graph's selected task, decision 169):
+    // plan delta, usage, conflicts, links, agent / fail jumps, the revert plan and the state's buttons.
+    const detail = (r, key) => {
+      const { task, tasks } = r;
       const agent = agentOf(task), fail = task.status === "failed" ? this.failTab(task.id) : null;
-      const repo = task.repo && task.repo.replace(/\/+$/, "") !== folder ? task.repo.split("/").pop() : null;
-      const err = this.errors[key], acts = opened ? buttons(r) : [];
+      const acts = buttons(r);
       const files = Object.entries(task.files ?? {});
       const conflict = Boolean(task.merge_conflict) && !isOver(task);
       const conflictFiles = Array.isArray(task.conflict_files) ? task.conflict_files : [];
       const resolver = conflict ? resolverOf(task, tasks) : null;
       const resolverCard = resolver?.files?.card;
-      return v_flex().id(`row-${key}`).rounded(8).when(opened, (el) => el.bg(t.raised))
-        .child(h_flex().id(`head-${key}`).min_h(28).px(8).gap(7).items_center().rounded(8).cursor_pointer()
-          .hover((s) => s.bg(t.hover))
-          .on_click((_e, cx) => { this.open = opened ? null : key; this.revertPlan = null; cx.notify(); })
-          .when(Boolean(task.to_review), (el) => el.child(checkbox(`pick-${key}`, this.picked.has(key), (cx) => {
-            if (this.picked.has(key)) this.picked.delete(key); else this.picked.add(key);
-          })))
-          .child(div().flex_none().text_size(11.5).text_color(t.dim).child(shownId(task)))
-          .child(div().flex_1().min_w(0).truncate().text_size(12.5).child(task.title || task.id))
-          .when(Boolean(task.set_review_state) && task.set_review_round != null, (el) => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child(`第 ${task.set_review_round} 轮`)))
-          .when(task.fails > 0, (el) => el.child(div().flex_none().text_size(10.5).text_color(t.ansi1).child(`×${task.fails}`)))
-          .when(Boolean(agent) && !opened, (el) => el.child(div().flex_none().size(6).rounded(3).bg(t.ansi2)))
-          .child(badge(task.role ?? "?"))
-          .when(Boolean(machine), (el) => el.child(badge(machine)))
-          .child(badge(task.status ?? "?", ...statusColor(task.status)))
-          .when(conflict, (el) => el.child(badge("merge conflict", t.ansi1)))
-          .when(Boolean(repo), (el) => el.child(div().flex_none().max_w(80).truncate().text_size(10.5).text_color(t.dim).child(repo)))
-          .when(this.mode === "all", (el) => el.child(div().flex_none().max_w(90).truncate().text_size(10.5).text_color(t.muted).child(this.name(folder)))))
-        .when(task.status === "blocked", (el) => el.child(div().id(`why-${key}`).px(8).pb(5).pl(30).text_size(11.5).line_height("16px")
-          .text_color(task.blocked_reason ? t.ansi3 : t.dim).whitespace_normal().child(task.blocked_reason || "没有写原因")))
-        .when(opened, (el) => el.child(v_flex().px(10).pb(8).gap(6)
+      return v_flex().px(10).pb(8).gap(6)
           .when(Boolean(task.plan_delta), (el) => el.child(div().px(8).py(6).rounded(6).bg(t.background).text_size(11.5).line_height("16px")
             .text_color(t.muted).whitespace_normal().child(task.plan_delta)))
           .when(Boolean(task.usage), (el) => el.child(div().id(`usage-${key}`).text_size(11).text_color(t.dim)
@@ -815,7 +797,36 @@ export default class Queue extends View {
             .child(div().child("Revert takes back:"))
             .children(this.revertPlan.plan.map((st, i) => div().id(`rv-${key}-${i}`).pl(8).whitespace_normal()
               .child(`${st.how} ${st.id} (${st.status})${st.reason ? `: ${st.reason}` : ""}${st.how === "skip" && st.note ? ` [${st.note}]` : ""}`)))))
-          .when(acts.length > 0, (el) => el.child(h_flex().gap(6).items_center().children(acts)))))
+          .when(acts.length > 0, (el) => el.child(h_flex().gap(6).items_center().children(acts)));
+    };
+
+    const row = (r) => {
+      const { task, folder, project: proj } = r, machine = machineLabel(task, proj), key = `${folder}|${task.id}`, opened = this.open === key;
+      const agent = agentOf(task), fail = task.status === "failed" ? this.failTab(task.id) : null;
+      const repo = task.repo && task.repo.replace(/\/+$/, "") !== folder ? task.repo.split("/").pop() : null;
+      const err = this.errors[key];
+      const conflict = Boolean(task.merge_conflict) && !isOver(task);
+      return v_flex().id(`row-${key}`).rounded(8).when(opened, (el) => el.bg(t.raised))
+        .child(h_flex().id(`head-${key}`).min_h(28).px(8).gap(7).items_center().rounded(8).cursor_pointer()
+          .hover((s) => s.bg(t.hover))
+          .on_click((_e, cx) => { this.open = opened ? null : key; this.revertPlan = null; cx.notify(); })
+          .when(Boolean(task.to_review), (el) => el.child(checkbox(`pick-${key}`, this.picked.has(key), (cx) => {
+            if (this.picked.has(key)) this.picked.delete(key); else this.picked.add(key);
+          })))
+          .child(div().flex_none().text_size(11.5).text_color(t.dim).child(shownId(task)))
+          .child(div().flex_1().min_w(0).truncate().text_size(12.5).child(task.title || task.id))
+          .when(Boolean(task.set_review_state) && task.set_review_round != null, (el) => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child(`第 ${task.set_review_round} 轮`)))
+          .when(task.fails > 0, (el) => el.child(div().flex_none().text_size(10.5).text_color(t.ansi1).child(`×${task.fails}`)))
+          .when(Boolean(agent) && !opened, (el) => el.child(div().flex_none().size(6).rounded(3).bg(t.ansi2)))
+          .child(badge(task.role ?? "?"))
+          .when(Boolean(machine), (el) => el.child(badge(machine)))
+          .child(badge(task.status ?? "?", ...statusColor(task.status)))
+          .when(conflict, (el) => el.child(badge("merge conflict", t.ansi1)))
+          .when(Boolean(repo), (el) => el.child(div().flex_none().max_w(80).truncate().text_size(10.5).text_color(t.dim).child(repo)))
+          .when(this.mode === "all", (el) => el.child(div().flex_none().max_w(90).truncate().text_size(10.5).text_color(t.muted).child(this.name(folder)))))
+        .when(task.status === "blocked", (el) => el.child(div().id(`why-${key}`).px(8).pb(5).pl(30).text_size(11.5).line_height("16px")
+          .text_color(task.blocked_reason ? t.ansi3 : t.dim).whitespace_normal().child(task.blocked_reason || "没有写原因")))
+        .when(opened, (el) => el.child(detail(r, key)))
         // A command that failed: its error output, under the row.
         .when(Boolean(err), (el) => el.child(div().mx(8).mb(6).px(8).py(5).rounded(6).bg(t.ansi1 + "1f").text_size(11.5)
           .line_height("16px").text_color(t.ansi1).whitespace_normal().child(err)));
@@ -886,7 +897,10 @@ export default class Queue extends View {
       const bracket = div().flex_none().w(7).h(ROW).when(g.set_id != null, (el) => el.border_r(1).border_color(t.muted)
         .when(first, (el) => el.border_t(1)).when(last, (el) => el.border_b(1)));
       const hidden = Array.isArray(g.hidden) ? g.hidden : [];
-      return h_flex().id(`graph-${folder}|${g.id}`).h(ROW).flex_none().items_center().gap(6)
+      const picked = this.graphOpen[folder] === g.id;
+      return h_flex().id(`graph-${folder}|${g.id}`).h(ROW).flex_none().items_center().gap(6).rounded(6).cursor_pointer()
+        .when(picked, (el) => el.bg(t.raised)).hover((s) => s.bg(t.hover))
+        .on_click((_e, cx) => { this.graphOpen = { ...this.graphOpen, [folder]: picked ? null : g.id }; this.revertPlan = null; cx.notify(); })
         .child(h_flex().flex_none().h(ROW).children(cells))
         .child(div().flex_none().text_size(11.5).text_color(t.dim).child(g.label ?? g.id))
         .child(badge(g.status ?? "?", ...statusColor(g.status)))
@@ -904,7 +918,25 @@ export default class Queue extends View {
         if (gr?.error) blocks.push(div().mx(8).my(4).px(8).py(5).rounded(6).bg(t.ansi1 + "1f").text_size(11.5).text_color(t.ansi1).whitespace_normal().child(gr.error));
         else if (!gr) blocks.push(div().px(8).py(6).text_size(11.5).text_color(t.dim).child("Loading…"));
         else if (!rows2.length) blocks.push(div().px(8).py(6).text_size(12).text_color(t.dim).child("No tasks"));
-        else blocks.push(v_flex().px(8).pt(4).children(rows2.map((g, i) => graphRow(f, g, cols, i, rows2))));
+        else {
+          // The selected task's detail sits above the graph (decision 169): the list's opened-row content.
+          const sel = this.graphOpen[f], g = sel == null ? null : rows2.find((x) => x.id === sel);
+          if (g) {
+            const tasks = this.projects[f]?.data?.tasks ?? [], key = `${f}|${g.id}`, task = tasks.find((x) => x.id === g.id) ?? g;
+            const err = this.errors[key];
+            blocks.push(v_flex().id(`graph-detail-${key}`).mx(8).mt(4).rounded(8).bg(t.raised)
+              .child(h_flex().min_h(28).px(8).gap(7).items_center()
+                .child(div().flex_none().text_size(11.5).text_color(t.dim).child(g.label ?? g.id))
+                .child(div().flex_1().min_w(0).truncate().text_size(12.5).child(g.title || g.id))
+                .child(badge(g.status ?? "?", ...statusColor(g.status))))
+              .when(task.status === "blocked", (el) => el.child(div().px(8).pb(5).pl(30).text_size(11.5).line_height("16px")
+                .text_color(task.blocked_reason ? t.ansi3 : t.dim).whitespace_normal().child(task.blocked_reason || "没有写原因")))
+              .child(detail({ task, folder: f, tasks, project: this.projects[f]?.data?.project }, key))
+              .when(Boolean(err), (el) => el.child(div().mx(8).mb(6).px(8).py(5).rounded(6).bg(t.ansi1 + "1f").text_size(11.5)
+                .line_height("16px").text_color(t.ansi1).whitespace_normal().child(err))));
+          }
+          blocks.push(v_flex().px(8).pt(4).children(rows2.map((x, i) => graphRow(f, x, cols, i, rows2))));
+        }
       }
       return blocks;
     };
