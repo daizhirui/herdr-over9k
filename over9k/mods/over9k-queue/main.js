@@ -117,6 +117,16 @@ function groupOf(task, project, tasks = []) {
 }
 // Decision 146: a task of a task set shows as <set_id>-<task_id>; commands still take the task id.
 const shownId = (task) => (task.set_id ? `${task.set_id}-${task.id}` : task.id);
+// Decision 167: the machine a row names, only when the project has several (`project.machines`, from
+// `aq status --json`, empty with one machine). A task that has not started (draft, proposed, approved)
+// shows the machine its card pins, with a 📌; any other shows where it ran (`run_machine`, empty: this
+// machine, by its name in `machines`). null: nothing to show.
+const NOT_STARTED = new Set(["draft", "proposed", "approved"]);
+function machineLabel(task, project) {
+  if (!Array.isArray(project?.machines) || project.machines.length < 2) return null;
+  if (NOT_STARTED.has(task.status)) return task.machine ? `📌 ${task.machine}` : null;
+  return task.run_machine || project.local_machine || null;
+}
 // The agent working on it now: the field its state fills last.
 const AGENT_FIELDS = ["worker", "reviewer", "review_verifier", "impl_verifier", "analyst"];
 function agentOf(task) {
@@ -754,7 +764,7 @@ export default class Queue extends View {
     };
 
     const row = (r) => {
-      const { task, folder, tasks } = r, key = `${folder}|${task.id}`, opened = this.open === key;
+      const { task, folder, tasks, project: proj } = r, machine = machineLabel(task, proj), key = `${folder}|${task.id}`, opened = this.open === key;
       const agent = agentOf(task), fail = task.status === "failed" ? this.failTab(task.id) : null;
       const repo = task.repo && task.repo.replace(/\/+$/, "") !== folder ? task.repo.split("/").pop() : null;
       const err = this.errors[key], acts = opened ? buttons(r) : [];
@@ -776,6 +786,7 @@ export default class Queue extends View {
           .when(task.fails > 0, (el) => el.child(div().flex_none().text_size(10.5).text_color(t.ansi1).child(`×${task.fails}`)))
           .when(Boolean(agent) && !opened, (el) => el.child(div().flex_none().size(6).rounded(3).bg(t.ansi2)))
           .child(badge(task.role ?? "?"))
+          .when(Boolean(machine), (el) => el.child(badge(machine)))
           .child(badge(task.status ?? "?", ...statusColor(task.status)))
           .when(conflict, (el) => el.child(badge("merge conflict", t.ansi1)))
           .when(Boolean(repo), (el) => el.child(div().flex_none().max_w(80).truncate().text_size(10.5).text_color(t.dim).child(repo)))
