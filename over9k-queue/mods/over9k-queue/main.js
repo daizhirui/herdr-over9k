@@ -10,7 +10,7 @@
 // Two tabs: the project you're in (its repo's main checkout, if it has
 // `.agent/queue.json`), and All (the sidebar's pinned projects that have one,
 // and the one you're in; each row names its project).
-// Groups: Needs you, In progress, Drafts, Done (folded). A row: id, title, role
+// Groups: Needs you, 待审(自动批准) (to-review), In progress, Drafts, Done (folded). A row: id, title, role
 // and state, failures; a click opens it: the plan delta, the task's files (in
 // Preview), the agent working on it or its FAIL-<id> tab, and the buttons its
 // state allows. A command that fails shows its error output under the row.
@@ -24,7 +24,12 @@
 // `diskwatch run` per machine (Start: `diskwatch ensure`); and Clean temp files
 // (lists what `diskwatch clean` would delete, then a second click deletes it
 // with `--yes`).
-// User-only buttons (approve, reject, keep, drop, the auto_impl / auto_decide / auto_merge / max-hours
+// To-review (decision 145): the tasks `aq status --json` marks `to_review` (auto-approved,
+// ended, not yet accepted or reverted), the one that ended first first. A row has Accept
+// (`aq accept <id>`) and Revert: it runs `aq revert <id> --list --json` and shows the
+// list of what would be taken back; Confirm then runs `aq revert <id> --yes`. A
+// reverted task is in Done.
+// User-only buttons (approve, reject, keep, drop, accept, revert, the auto_impl / auto_decide / auto_merge / max-hours
 // switches, Start) need an admin grant (decisions 66–72): with none that is still
 // valid, the panel first asks for the aq password in a box under the header (shown
 // as dots; closed after 60s with no input, and the command is not run). The password
@@ -77,21 +82,23 @@ const errText = (r, fallback) => ((r?.stderr ?? "").trim() || (r?.stdout ?? "").
 // project doesn't merge on its own (auto_merge off); exp tasks end at verified,
 // review tasks at reviewed.
 const GROUPS = [
-  ["need", "Needs you"], ["active", "In progress"], ["draft", "Drafts"], ["done", "Done"],
+  ["need", "Needs you"], ["review", "待审(自动批准)"], ["active", "In progress"], ["draft", "Drafts"], ["done", "Done"],
 ];
 // A verified task whose merge conflicted waits for you even with auto_merge on,
 // until a resolve card exists (resolved_by, or a task that resolves it and
 // isn't over yet): then design has written it and the task stays where it was.
-const isOver = (task) => task.status === "merged" || task.status === "dropped";
+const isOver = (task) => task.status === "merged" || task.status === "dropped" || task.status === "reverted";
+const endedAt = (task) => Date.parse(task.ended_at ?? "") || 0;
 function groupOf(task, project, tasks = []) {
   const s = task.status;
+  if (task.to_review) return "review"; // auto-approved, ended, not yet accepted or reverted (decision 145)
   if (s === "proposed" || s === "proposed-drop" || s === "failed") return "need";
   if (s === "verified" && task.role !== "exp" && task.merge_conflict && !task.resolved_by
     && !tasks.some((x) => x.resolves === task.id && !isOver(x))) return "need";
   if (s === "verified") return task.role === "exp" ? "done" : project?.auto_merge ? "active" : "need";
   if (s === "reviewed" && task.role === "review") return "done";
   if (s === "draft" || s === "rejected") return "draft";
-  if (s === "merged" || s === "dropped") return "done";
+  if (s === "merged" || s === "dropped" || s === "reverted") return "done";
   return "active"; // approved, running, submitted, reviewed, rework
 }
 // The agent working on it now: the field its state fills last.
@@ -162,6 +169,7 @@ export default class Queue extends View {
     this.tmp = null; // a private temp folder (mktemp -d, 0700) for the password and token files
     this.ask = null; // the open password box: { folder, run, id, busy }
     this.askSeq = 0;
+    this.revertPlan = null; // a Revert's list, waiting for Confirm: { key, folder, id, plan }
     this.passwordMsg = null; // aq's error output, under the password box
     this.password = InputState.new({ placeholder: "aq password" });
     this.password.set_masked(true); // drawn as dots
@@ -412,6 +420,7 @@ export default class Queue extends View {
     const key = `${folder}|${id}`;
     this.busy.add(key);
     delete this.errors[key];
+    if (args[0] === "revert") this.revertPlan = null;
     try {
       const tokenFile = this.grant.file;
       cx.spawn(async (cx) => {
@@ -423,6 +432,33 @@ export default class Queue extends View {
       });
     } catch (e) {
       // The command did not start: not stuck on Running…, the error shows under the row.
+      this.busy.delete(key);
+      this.errors[key] = String(e?.message ?? e);
+    }
+    cx.notify();
+  }
+
+  // Revert, first half: `aq revert <id> --list --json` (never asks, changes nothing);
+  // its list shows under the row, and Confirm runs the second half (`--yes`).
+  revertList(folder, id, cx) {
+    this.guard(folder, (cx) => this.runRevertList(folder, id, cx), cx);
+  }
+  runRevertList(folder, id, cx) {
+    const key = `${folder}|${id}`;
+    this.busy.add(key);
+    delete this.errors[key];
+    this.revertPlan = null;
+    try {
+      const tokenFile = this.grant.file;
+      cx.spawn(async (cx) => {
+        const r = await aqUser(folder, tokenFile, ["revert", id, "--list", "--json"], { timeout: 60000 }).catch((e) => ({ code: -1, stderr: String(e) }));
+        this.busy.delete(key);
+        const plan = r?.code === 0 ? parse(r.stdout)?.plan : null;
+        if (Array.isArray(plan)) this.revertPlan = { key, folder, id, plan };
+        else this.errors[key] = errText(r, "aq revert --list failed");
+        cx.notify();
+      });
+    } catch (e) {
       this.busy.delete(key);
       this.errors[key] = String(e?.message ?? e);
     }
@@ -568,7 +604,7 @@ export default class Queue extends View {
     const vols = Object.values(this.disk).flatMap((d) => d.volumes ?? []);
     const worst = vols.reduce((a, v) => (a == null || v.free_gib < a.free_gib ? v : a), null);
     const levelColor = (lv) => (lv === "critical" ? t.ansi1 : lv === "warn" ? t.ansi3 : t.ansi2);
-    const statusColor = (s) => ({ proposed: t.accent, "proposed-drop": t.ansi3, failed: t.ansi1, running: t.ansi2, rework: t.ansi3, merged: t.dim, dropped: t.dim, rejected: t.ansi3 }[s] ?? t.muted);
+    const statusColor = (s) => ({ proposed: t.accent, "proposed-drop": t.ansi3, failed: t.ansi1, running: t.ansi2, rework: t.ansi3, merged: t.dim, dropped: t.dim, reverted: t.dim, rejected: t.ansi3 }[s] ?? t.muted);
 
     const badge = (text, color) => div().px(5).py(1).flex_none().rounded(4).border_1().border_color(t.border).text_size(10).text_color(color ?? t.muted).child(text);
     const tab = (key, label, on, fn) => div().id(`tab-${key}`).h(20).px(7).flex_none().flex().items_center().rounded(5).cursor_pointer()
@@ -585,6 +621,16 @@ export default class Queue extends View {
     const buttons = ({ task, folder, project }) => {
       const id = task.id, busy = this.busy.has(`${folder}|${id}`);
       if (busy) return [div().text_size(11.5).text_color(t.dim).child("Running…")];
+      if (task.to_review) {
+        if (this.revertPlan?.key === `${folder}|${id}`) return [
+          button(`revert-yes-${id}`, "Confirm revert", (cx) => this.act(folder, id, ["revert", id, "--yes"], cx), t.ansi1),
+          button(`revert-no-${id}`, "Cancel", () => { this.revertPlan = null; }),
+        ];
+        return [
+          button(`accept-${id}`, "Accept", (cx) => this.act(folder, id, ["accept", id], cx), t.accent),
+          button(`revert-${id}`, "Revert", (cx) => this.revertList(folder, id, cx), t.ansi1),
+        ];
+      }
       if (task.status === "proposed") return [
         button(`approve-${id}`, "Approve", (cx) => this.act(folder, id, ["approve", id], cx), t.accent),
         Input.new(this.reason).flex_1().min_w(80).h(22).px(6).rounded(5).bg(t.raised).text_size(11.5).text_color(t.foreground),
@@ -613,7 +659,7 @@ export default class Queue extends View {
       return v_flex().id(`row-${key}`).rounded(8).when(opened, (el) => el.bg(t.raised))
         .child(h_flex().id(`head-${key}`).min_h(28).px(8).gap(7).items_center().rounded(8).cursor_pointer()
           .hover((s) => s.bg(t.hover))
-          .on_click((_e, cx) => { this.open = opened ? null : key; cx.notify(); })
+          .on_click((_e, cx) => { this.open = opened ? null : key; this.revertPlan = null; cx.notify(); })
           .child(div().flex_none().text_size(11.5).text_color(t.dim).child(task.id))
           .child(div().flex_1().min_w(0).truncate().text_size(12.5).child(task.title || task.id))
           .when(task.fails > 0, (el) => el.child(div().flex_none().text_size(10.5).text_color(t.ansi1).child(`×${task.fails}`)))
@@ -641,6 +687,10 @@ export default class Queue extends View {
           .when(Boolean(agent) || Boolean(fail), (el) => el.child(h_flex().flex_wrap().gap(2)
             .when(Boolean(agent), (el) => el.child(link(`agent-${key}`, `Go to ${agent.field.replace("_", " ")} (${agent.terminal})`, () => this.goTerminal(agent.terminal))))
             .when(Boolean(fail), (el) => el.child(link(`fail-${key}`, `Go to ${FAIL}${task.id}`, () => this.goTab(fail))))))
+          .when(this.revertPlan?.key === key, (el) => el.child(v_flex().gap(1).px(8).py(5).rounded(6).bg(t.ansi1 + "1f").text_size(11.5).line_height("16px").text_color(t.ansi1)
+            .child(div().child("Revert takes back:"))
+            .children(this.revertPlan.plan.map((st, i) => div().id(`rv-${key}-${i}`).pl(8).whitespace_normal()
+              .child(`${st.how} ${st.id} (${st.status})${st.reason ? `: ${st.reason}` : ""}${st.how === "skip" && st.note ? ` [${st.note}]` : ""}`)))))
           .when(acts.length > 0, (el) => el.child(h_flex().gap(6).items_center().children(acts)))))
         // A command that failed: its error output, under the row.
         .when(Boolean(err), (el) => el.child(div().mx(8).mb(6).px(8).py(5).rounded(6).bg(t.ansi1 + "1f").text_size(11.5)
@@ -648,7 +698,7 @@ export default class Queue extends View {
     };
 
     const section = (k, label) => {
-      const list = groups[k], folded = k === "done" && !this.doneOpen;
+      const list = k === "review" ? [...groups[k]].sort((a, b) => endedAt(a.task) - endedAt(b.task)) : groups[k], folded = k === "done" && !this.doneOpen;
       if (!list.length) return [];
       const head = h_flex().id(`sec-${k}`).h(26).mt(6).px(8).gap(7).items_center().text_size(11).text_color(t.dim)
         .when(k === "done", (el) => el.rounded(7).cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => { this.doneOpen = !this.doneOpen; cx.notify(); })
