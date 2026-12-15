@@ -118,6 +118,14 @@ function findNode(node, id) {
 const fmtSize = (bytes) => (bytes < 2 ** 30
   ? `${(bytes / 2 ** 20).toFixed(1)} MiB`
   : `${(bytes / 2 ** 30).toFixed(bytes >= 10 * 2 ** 30 ? 0 : 1)} GiB`);
+// Token counts in k / M. A usage is { model: { input, cache_write, cache_read, output, thinking } }, or null.
+const fmtTok = (n) => (n < 1000 ? String(n) : n < 1e6 ? `${(n / 1e3).toFixed(n < 1e4 ? 1 : 0)}k` : `${(n / 1e6).toFixed(n < 1e7 ? 1 : 0)}M`);
+const usageSum = (usage) => {
+  const sum = { input: 0, cache_write: 0, cache_read: 0, output: 0, thinking: 0 };
+  for (const m of Object.values(usage ?? {})) for (const k of Object.keys(sum)) sum[k] += Number(m?.[k]) || 0;
+  return sum;
+};
+const usageLine = (u) => `input ${fmtTok(u.input)} · cache write ${fmtTok(u.cache_write)} · cache read ${fmtTok(u.cache_read)} · output ${fmtTok(u.output)}`;
 const LEVEL_RANK = { ok: 0, warn: 1, critical: 2 };
 
 export default class Queue extends View {
@@ -527,6 +535,7 @@ export default class Queue extends View {
     // The header's switches: the project you're in, when it has a queue.
     const headP = hereP?.data?.project ?? null;
     const stopped = headP?.auto_impl_stopped ?? null;
+    const totalU = headP?.usage_total ? usageSum(headP.usage_total) : null;
     const stoppedWhy = stopped == null ? "" : typeof stopped === "string" ? stopped : (stopped.reason ?? JSON.stringify(stopped));
 
     // The lowest free space over every machine and volume.
@@ -591,6 +600,8 @@ export default class Queue extends View {
         .when(opened, (el) => el.child(v_flex().px(10).pb(8).gap(6)
           .when(Boolean(task.plan_delta), (el) => el.child(div().px(8).py(6).rounded(6).bg(t.background).text_size(11.5).line_height("16px")
             .text_color(t.muted).whitespace_normal().child(task.plan_delta)))
+          .when(Boolean(task.usage), (el) => el.child(div().id(`usage-${key}`).text_size(11).text_color(t.dim)
+            .tooltip(Object.entries(task.usage).map(([m, u]) => `${m}: ${usageLine(usageSum({ [m]: u }))}`).join("\n")).child(`Usage · ${usageLine(usageSum(task.usage))}`)))
           .when(conflict && conflictFiles.length > 0, (el) => el.child(v_flex().gap(1).text_size(11).text_color(t.ansi1)
             .child(div().child("Conflicting files"))
             .children(conflictFiles.map((f, i) => div().id(`cf-${key}-${i}`).pl(8).truncate().text_color(t.muted).child(String(f))))))
@@ -667,6 +678,8 @@ export default class Queue extends View {
           .child(div().font_semibold().child("Queue"))
           .children(counts.map((c) => badge(c)))
           .child(div().flex_1())
+          .when(Boolean(totalU), (el) => el.child(div().id("usage-total").flex_none().text_size(10.5).text_color(t.dim)
+            .tooltip(`${usageLine(totalU)} · thinking ${fmtTok(totalU.thinking)}`).child(`${fmtTok(totalU.output + totalU.input)} tok`)))
           .when(Boolean(worst), (el) => el.child(div().flex_none().text_size(10.5).text_color(levelColor(worst.level)).child(`${Math.round(worst.free_gib)} GiB`))))
         .when(Boolean(headP), (el) => el.child(h_flex().flex_wrap().gap(6).px(14).pb(8).items_center()
           .child(button("auto-impl-toggle", `auto_impl: ${headP.auto_impl ? "on" : "off"}`, (cx) => this.toggleAutoImpl(this.here, Boolean(headP.auto_impl), cx),
