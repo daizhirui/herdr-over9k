@@ -10,7 +10,7 @@
 // Two tabs: the project you're in (its repo's main checkout, if it has
 // `.agent/queue.json`), and All (the sidebar's pinned projects that have one,
 // and the one you're in; each row names its project).
-// Groups: Needs you, 待审(自动批准) (to-review), In progress, Drafts, Done (folded). A row: id, title, role
+// Groups: Needs you, 待审(自动批准) (to-review), 方案审核 (set review), In progress, Drafts, Done (folded). A row: id, title, role
 // and state, failures; a click opens it: the plan delta, the task's files (in
 // Preview), the agent working on it or its FAIL-<id> tab, and the buttons its
 // state allows. A command that fails shows its error output under the row.
@@ -82,7 +82,7 @@ const errText = (r, fallback) => ((r?.stderr ?? "").trim() || (r?.stdout ?? "").
 // project doesn't merge on its own (auto_merge off); exp tasks end at verified,
 // review tasks at reviewed.
 const GROUPS = [
-  ["need", "Needs you"], ["review", "待审(自动批准)"], ["active", "In progress"], ["draft", "Drafts"], ["done", "Done"],
+  ["need", "Needs you"], ["review", "待审(自动批准)"], ["setreview", "方案审核"], ["active", "In progress"], ["draft", "Drafts"], ["done", "Done"],
 ];
 // A verified task whose merge conflicted waits for you even with auto_merge on,
 // until a resolve card exists (resolved_by, or a task that resolves it and
@@ -92,6 +92,7 @@ const endedAt = (task) => Date.parse(task.ended_at ?? "") || 0;
 function groupOf(task, project, tasks = []) {
   const s = task.status;
   if (task.to_review) return "review"; // auto-approved, ended, not yet accepted or reverted (decision 145)
+  if (task.set_review_state) return "setreview"; // a plan-review round is running (decision 146)
   if (s === "proposed" || s === "proposed-drop" || s === "failed") return "need";
   if (s === "verified" && task.role !== "exp" && task.merge_conflict && !task.resolved_by
     && !tasks.some((x) => x.resolves === task.id && !isOver(x))) return "need";
@@ -101,6 +102,8 @@ function groupOf(task, project, tasks = []) {
   if (s === "merged" || s === "dropped" || s === "reverted") return "done";
   return "active"; // approved, running, submitted, reviewed, rework
 }
+// Decision 146: a task of a task set shows as <set_id>-<task_id>; commands still take the task id.
+const shownId = (task) => (task.set_id ? `${task.set_id}-${task.id}` : task.id);
 // The agent working on it now: the field its state fills last.
 const AGENT_FIELDS = ["worker", "reviewer", "review_verifier", "impl_verifier", "analyst"];
 function agentOf(task) {
@@ -660,8 +663,9 @@ export default class Queue extends View {
         .child(h_flex().id(`head-${key}`).min_h(28).px(8).gap(7).items_center().rounded(8).cursor_pointer()
           .hover((s) => s.bg(t.hover))
           .on_click((_e, cx) => { this.open = opened ? null : key; this.revertPlan = null; cx.notify(); })
-          .child(div().flex_none().text_size(11.5).text_color(t.dim).child(task.id))
+          .child(div().flex_none().text_size(11.5).text_color(t.dim).child(shownId(task)))
           .child(div().flex_1().min_w(0).truncate().text_size(12.5).child(task.title || task.id))
+          .when(Boolean(task.set_review_state) && task.set_review_round != null, (el) => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child(`第 ${task.set_review_round} 轮`)))
           .when(task.fails > 0, (el) => el.child(div().flex_none().text_size(10.5).text_color(t.ansi1).child(`×${task.fails}`)))
           .when(Boolean(agent) && !opened, (el) => el.child(div().flex_none().size(6).rounded(3).bg(t.ansi2)))
           .child(badge(task.role ?? "?"))
