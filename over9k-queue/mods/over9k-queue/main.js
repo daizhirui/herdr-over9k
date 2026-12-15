@@ -33,6 +33,10 @@
 // process's own token file (`--token-file`), which the panel never reads: later
 // commands run with AQ_ADMIN_TOKEN_FILE=<path>. Neither is ever an argument.
 // The grant lasts 30 minutes; the next click after that asks again.
+// Usage by role (decision 140): a folded block above the footer; open, it reads
+// `aq usage --by-role --json` (with `--since 24h` while "Last 24 hours" is on):
+// a row per role with its share of the queue's output tokens, and its tokens per
+// model (input, cache write, cache read, output). Read only.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
@@ -45,6 +49,7 @@ const AQ = (folder) => `${folder}/.claude/bin/aq`;
 const DISKWATCH = (folder) => `${folder}/.claude/bin/diskwatch`;
 const USAGE_TIMEOUT = 300000; // `--usage` runs du over the agent folders
 const PASSWORD_TIMEOUT = 60000; // the password box closes after this long with no input (decision 70)
+const ROLE_SINCE = "24h"; // the "Last 24 hours" switch of the usage by role
 const GRANT_MS = 30 * 60000; // an admin grant lasts 30 minutes (decision 68)
 const GRANT_MARGIN = 10000; // the panel stops trusting a grant this early
 // This panel process's own name for `aq admin --issue-token --client`.
@@ -126,6 +131,8 @@ const usageSum = (usage) => {
   return sum;
 };
 const usageLine = (u) => `input ${fmtTok(u.input)} · cache write ${fmtTok(u.cache_write)} · cache read ${fmtTok(u.cache_read)} · output ${fmtTok(u.output)}`;
+// A role's models that used any tokens (aq lists a model with all zeros too).
+const modelRows = (usage) => Object.entries(usage ?? {}).filter(([, u]) => ["input", "cache_write", "cache_read", "output"].some((k) => Number(u?.[k]) > 0));
 const LEVEL_RANK = { ok: 0, warn: 1, critical: 2 };
 
 export default class Queue extends View {
@@ -142,6 +149,10 @@ export default class Queue extends View {
     this.disk = {}; // machine ("" for this one) -> diskwatch check --json, or { error }
     this.machines = []; // worker machines (hc machine ls)
     this.footerOpen = false;
+    this.roleOpen = false; // the usage-by-role block is open
+    this.roleRecent = false; // its "Last 24 hours" switch
+    this.roleUsage = null; // aq usage --by-role --json: { folder, since, data } or { folder, since, error }
+    this.roleSeq = 0; // a newer read makes an older one's answer stale
     this.clean = {}; // machine -> { list, armed } after the first Clean click
     this.footerMsg = null;
     this.autoImplArmed = false; // the first click on auto_impl off -> on; the second switches
@@ -247,6 +258,7 @@ export default class Queue extends View {
     this.projects = next;
     this.syncMaxHours();
     cx.notify();
+    if (this.roleOpen) cx.spawn(async (cx) => this.loadRoleUsage(cx));
   }
 
   // The max-hours box shows the project's value; it takes a new one only when
@@ -278,6 +290,20 @@ export default class Queue extends View {
       const keepUsage = !usage ? this.disk[m]?.usage : undefined;
       this.disk[m] = data ? { ...data, ...(keepUsage ? { usage: keepUsage } : {}) } : { error: errText(r, "diskwatch check failed") };
     }));
+    cx.notify();
+  }
+
+  // The usage by role of the project (aq usage --by-role --json, --since 24h
+  // with the switch on). Run on open, on the switch, and with each load while open.
+  async loadRoleUsage(cx) {
+    const folder = this.queueFolder();
+    if (!folder || checking()) return;
+    const since = this.roleRecent ? ROLE_SINCE : null;
+    const seq = ++this.roleSeq;
+    const r = await aq(folder, ["usage", "--by-role", "--json", ...(since ? ["--since", since] : [])], { timeout: 60000 }).catch((e) => ({ code: -1, stderr: String(e) }));
+    if (seq !== this.roleSeq) return;
+    const data = r?.code === 0 ? parse(r.stdout) : null;
+    this.roleUsage = data ? { folder, since, data } : { folder, since, error: errText(r, "aq usage failed") };
     cx.notify();
   }
 
@@ -670,6 +696,38 @@ export default class Queue extends View {
           .children(["", ...this.machines].map(machineRow))));
     };
 
+    // Usage by role: a row per role (share of the queue's output tokens), its models under it.
+    const roleBlock = () => {
+      const ru = this.roleUsage, data = ru?.data, roles = data?.roles ?? [];
+      const open = this.roleOpen;
+      return v_flex().flex_none().px(10).py(6).gap(4).border_t(1).border_color(t.border)
+        .child(h_flex().id("role-head").gap(6).items_center().cursor_pointer()
+          .on_click((_e, cx) => {
+            this.roleOpen = !this.roleOpen;
+            if (this.roleOpen) cx.spawn(async (cx) => this.loadRoleUsage(cx));
+            cx.notify();
+          })
+          .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(11).flex_none().text_color(t.dim))
+          .child(div().flex_1().text_size(11.5).text_color(t.muted).child("Usage by role"))
+          .when(open, (el) => el.child(button("role-recent", "Last 24 hours", (cx) => {
+            this.roleRecent = !this.roleRecent;
+            this.roleUsage = null;
+            cx.spawn(async (cx) => this.loadRoleUsage(cx));
+          }, this.roleRecent ? t.accent : null))))
+        .when(open && Boolean(ru?.error), (el) => el.child(div().text_size(11).text_color(t.ansi1).whitespace_normal().child(ru.error)))
+        .when(open && !ru, (el) => el.child(div().text_size(11).text_color(t.dim).child("Loading…")))
+        .when(open && Boolean(data) && roles.length === 0, (el) => el.child(div().text_size(11).text_color(t.dim).child("No sessions")))
+        .when(open && roles.length > 0, (el) => el.child(v_flex().id("role-body").max_h(260).overflow_y_scrollbar().gap(3)
+          .children(roles.map((r) => v_flex().id(`role-${r.role}`).gap(1)
+            .child(h_flex().gap(6).text_size(11.5)
+              .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(`${r.role}${r.sessions > 1 ? ` ×${r.sessions}` : ""}`))
+              .child(div().flex_none().text_color(t.dim).child(`output ${fmtTok(Number(r.output) || 0)}`))
+              .child(div().flex_none().w(44).text_color(t.accent).child(`${Number(r.output_percent ?? 0).toFixed(1)}%`)))
+            .children(modelRows(r.usage).map(([m, u]) => div().id(`role-${r.role}-${m}`).pl(12).truncate().text_size(10.5).text_color(t.dim)
+              .tooltip(`${m}: ${usageLine(usageSum({ [m]: u }))} · thinking ${fmtTok(Number(u.thinking) || 0)}`)
+              .child(`${m} · ${usageLine(usageSum({ [m]: u }))}`)))))));
+    };
+
     const noQueue = showHere && hereP && !hereP.queue;
     const counts = GROUPS.filter(([k]) => k !== "done" && groups[k].length).map(([k, label]) => `${groups[k].length} ${label.toLowerCase()}`);
     return v_flex().size_full().min_h(0).rounded(10).overflow_hidden().bg(t.background).border_1().border_color(t.border).text_color(t.foreground).text_size(13)
@@ -714,6 +772,7 @@ export default class Queue extends View {
         .when(!noQueue && !rows.length && !errorsShown.length, (el) => el.child(div().px(8).py(6).text_size(12).text_color(t.dim)
           .child(shownFolders.length ? "No tasks" : "No pinned project has a queue")))
         .children(GROUPS.flatMap(([k, label]) => section(k, label))))
+      .when(Boolean(this.queueFolder()), (el) => el.child(roleBlock()))
       .child(footer());
   }
 }
