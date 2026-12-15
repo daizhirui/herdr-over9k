@@ -711,14 +711,30 @@ export default class Todos extends View {
     this.unpick();
   }
 
-  // Agents already running in a project (their pane's folder in it), the one
-  // you were last in first.
-  runningIn(folder) {
+  // The project's git worktrees (other checkouts of it, e.g. Herdr's New
+  // worktree under ~/.herdr/worktrees), read with git, again every 15s.
+  worktreesOf(folder, cx) {
+    this.trees ??= {};
+    const w = (this.trees[folder] ??= { at: 0, paths: [] });
+    if (cx && Date.now() - w.at >= 15000) {
+      w.at = Date.now();
+      cx.spawn(async (cx) => {
+        const r = await exec("git", ["-C", folder, "worktree", "list", "--porcelain"], onM(mOf(folder))).catch(() => null);
+        const paths = (r?.stdout ?? "").split("\n").filter((l) => l.startsWith("worktree ")).map((l) => l.slice(9).replace(/\/+$/, "")).filter((p) => p && p !== folder);
+        if (JSON.stringify(paths) !== JSON.stringify(w.paths)) { w.paths = paths; cx.notify(); }
+      });
+    }
+    return w.paths;
+  }
+
+  // Agents already running in a project (their pane's folder in it or in one of
+  // its worktrees), the one you were last in first.
+  runningIn(folder, cx) {
     if (!folder) return [];
-    const ps = panes();
+    const ps = panes(), roots = [folder, ...this.worktreesOf(folder, cx)];
     return agents().filter((a) => {
       const c = (ps.find((p) => p.terminal === a.address)?.cwd ?? "").replace(/\/+$/, "");
-      return c === folder || c.startsWith(folder + "/");
+      return roots.some((r) => c === r || c.startsWith(r + "/"));
     }).sort((a, b) => (b.address === this.lastAgent) - (a.address === this.lastAgent));
   }
 
@@ -881,10 +897,13 @@ export default class Todos extends View {
             cross(x.folder, x.done ? "undo" : "done", x.text);
             this.fileAt[x.folder] = 0;
           }))
+        // Its number: the place in the project's whole list (x.i, from before any filter, sort or
+        // hiding of done ones), counted from 1, as `todo done <n>` counts.
+        .child(div().id(`num-${key}`).flex_none().min_w(22).text_right().text_size(11).text_color(t.dim).child(`${x.i + 1}.`))
         .child(editing
           ? Input.new(this.editInput).flex_1().h(24).px(6).rounded(5).border_1().border_color(t.accent).bg(t.background).text_size(13).text_color(t.foreground)
           : div().id(`text-${key}`).flex_1().min_w(0).text_size(13).line_height("18px").text_color(x.done ? t.dim : t.foreground).when(x.done, (el) => el.line_through())
-            .when(!hovered, (el) => el.truncate()).when(hovered, (el) => el.whitespace_normal().py(5))
+            .whitespace_normal().py(5)
             .on_click((e, cx) => { if (e.click_count === 2 && !multi(e)) { this.editing = { slug: x.slug, i: x.i }; this.editInput.set_value(x.text + (x.due ? ` @${fmtDate(new Date(`${x.due.split(" ")[0]}T00:00:00`))}${x.due.includes(" ") ? ` ${fmtTime(x.due.split(" ")[1])}` : ""}` : "")); this.editInput.focus(); cx.notify(); } })
             .child(x.text))
         .when(Boolean(meta) && !editing && !(hovered && !x.done), (el) => el.child(div().flex_none().text_size(11).text_color(!x.done && overdue(x.due) ? t.ansi1 : t.dim).child(meta)))
@@ -922,7 +941,7 @@ export default class Todos extends View {
     // (its icon and status dot), then New conversation, of the kind its pill
     // shows (click the pill to pick; kept for next time).
     const starter = (x, go) => {
-      const running = this.runningIn(x.folder).slice(0, 4), make = go ?? ((a) => this.startAgent(a, x));
+      const running = this.runningIn(x.folder, cx).slice(0, 4), make = go ?? ((a) => this.startAgent(a, x));
       const pick = this.agentChoices.find((a) => a.key === this.newPick) ?? this.agentChoices[0];
       const label = (text) => div().px(7).pt(4).pb(1).text_size(10.5).text_color(t.dim).child(text);
       const kind = (a) => this.agentChoices.find((c) => c.key === a.program?.key || c.key === a.app);
@@ -965,7 +984,7 @@ export default class Todos extends View {
         .text_color(color ?? t.muted).hover((s) => s.bg(t.hover).text_color(color ?? t.foreground))
         .on_click((_e, cx) => { fn(cx); cx.notify(); })
         .when(Boolean(icon), (el) => el.child(svg(icon).size(12).flex_none())).child(label);
-      const many = folders.size > 1, target = many ? null : this.runningIn([...folders][0])[0];
+      const many = folders.size > 1, target = many ? null : this.runningIn([...folders][0], cx)[0];
       return v_flex().px(8).pb(4).gap(4)
         // Top: how many, and Cancel on the right; below: the three actions.
         .child(v_flex().px(6).py(4).gap(2).rounded(8).bg(t.accent + "26")
@@ -1052,7 +1071,7 @@ export default class Todos extends View {
               .flex().items_center().justify_center().hover((x) => x.border_color(this.color(focusFolder, t)))
               .child(svg("mods/workspace-chrome/plus.svg").size(9).text_color(t.muted))
               .on_click((_e, cx) => this.take(focusFolder, [text], cx)))
-            .child(div().flex_1().min_w(0).text_size(13).line_height("18px").text_color(t.muted).when(this.hover !== `file:${i}`, (el) => el.truncate()).when(this.hover === `file:${i}`, (el) => el.whitespace_normal().py(5)).child(text))
+            .child(div().flex_1().min_w(0).text_size(13).line_height("18px").text_color(t.muted).whitespace_normal().py(5).child(text))
             .when((this.hover === `file:${i}` || this.startFor === `file:${i}`) && this.agentChoices.length > 0, (el) => el.child(div().id(`fstart-${i}`).size(18).flex_none().flex().items_center().justify_center().rounded(4).cursor_pointer()
               .when(this.startFor === `file:${i}`, (el) => el.bg(t.selected))
               .hover((x) => x.bg(t.raised)).on_click((_e, cx) => { this.pickOpen = false; this.startFor = this.startFor === `file:${i}` ? null : `file:${i}`; cx.notify(); })

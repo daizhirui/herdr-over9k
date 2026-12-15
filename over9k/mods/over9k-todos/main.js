@@ -897,6 +897,9 @@ export default class Todos extends View {
             cross(x.folder, x.done ? "undo" : "done", x.text);
             this.fileAt[x.folder] = 0;
           }))
+        // Its number: the place in the project's whole list (x.i, from before any filter, sort or
+        // hiding of done ones), counted from 1, as `todo done <n>` counts.
+        .child(div().id(`num-${key}`).flex_none().min_w(22).text_right().text_size(11).text_color(t.dim).child(`${x.i + 1}.`))
         .child(editing
           ? Input.new(this.editInput).flex_1().h(24).px(6).rounded(5).border_1().border_color(t.accent).bg(t.background).text_size(13).text_color(t.foreground)
           : div().id(`text-${key}`).flex_1().min_w(0).text_size(13).line_height("18px").text_color(x.done ? t.dim : t.foreground).when(x.done, (el) => el.line_through())
