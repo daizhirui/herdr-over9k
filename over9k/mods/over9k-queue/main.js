@@ -607,9 +607,17 @@ export default class Queue extends View {
     const vols = Object.values(this.disk).flatMap((d) => d.volumes ?? []);
     const worst = vols.reduce((a, v) => (a == null || v.free_gib < a.free_gib ? v : a), null);
     const levelColor = (lv) => (lv === "critical" ? t.ansi1 : lv === "warn" ? t.ansi3 : t.ansi2);
-    const statusColor = (s) => ({ proposed: t.accent, "proposed-drop": t.ansi3, failed: t.ansi1, running: t.ansi2, rework: t.ansi3, merged: t.dim, dropped: t.dim, reverted: t.dim, rejected: t.ansi3 }[s] ?? t.muted);
+    // Decision 149: the colours of the state diagram. [colour, style]: "fill" is a coloured
+    // background with the theme's background as text; "border" is a coloured border and text;
+    // no style is plain coloured text.
+    const statusColor = (s) => ({ draft: [t.muted], dropped: [t.muted], proposed: [t.ansi3], "proposed-drop": [t.ansi3], blocked: [t.ansi3], approved: [t.ansi4, "border"], running: [t.ansi4, "fill"], submitted: [t.ansi4, "fill"], reviewed: [t.ansi4, "fill"], rework: [t.ansi1, "border"], failed: [t.ansi1, "fill"], rejected: [t.ansi1, "fill"], verified: [t.ansi2, "border"], merged: [t.ansi2, "fill"], reverted: [t.ansi5] }[s] ?? [t.muted]);
 
-    const badge = (text, color) => div().px(5).py(1).flex_none().rounded(4).border_1().border_color(t.border).text_size(10).text_color(color ?? t.muted).child(text);
+    const badge = (text, color, style) => {
+      const c = color ?? t.muted;
+      const el = div().px(5).py(1).flex_none().rounded(4).border_1().text_size(10).child(text);
+      if (style === "fill") return el.bg(c).border_color(c).text_color(t.background);
+      return el.border_color(style === "border" ? c : t.border).text_color(c);
+    };
     const tab = (key, label, on, fn) => div().id(`tab-${key}`).h(20).px(7).flex_none().flex().items_center().rounded(5).cursor_pointer()
       .text_color(on ? t.foreground : t.muted).when(on, (el) => el.bg(t.raised))
       .hover((s) => s.bg(t.hover).text_color(t.foreground))
@@ -669,7 +677,7 @@ export default class Queue extends View {
           .when(task.fails > 0, (el) => el.child(div().flex_none().text_size(10.5).text_color(t.ansi1).child(`×${task.fails}`)))
           .when(Boolean(agent) && !opened, (el) => el.child(div().flex_none().size(6).rounded(3).bg(t.ansi2)))
           .child(badge(task.role ?? "?"))
-          .child(badge(task.status ?? "?", statusColor(task.status)))
+          .child(badge(task.status ?? "?", ...statusColor(task.status)))
           .when(conflict, (el) => el.child(badge("merge conflict", t.ansi1)))
           .when(Boolean(repo), (el) => el.child(div().flex_none().max_w(80).truncate().text_size(10.5).text_color(t.dim).child(repo)))
           .when(this.mode === "all", (el) => el.child(div().flex_none().max_w(90).truncate().text_size(10.5).text_color(t.muted).child(this.name(folder)))))
