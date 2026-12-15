@@ -41,6 +41,12 @@
 // process's own token file (`--token-file`), which the panel never reads: later
 // commands run with AQ_ADMIN_TOKEN_FILE=<path>. Neither is ever an argument.
 // The grant lasts 30 minutes; the next click after that asks again.
+// A daemon on another computer (decision 180): a project whose queue.json has
+// `daemon_herdr` naming a machine of `hc machine ls`, and `daemon_path`, runs every
+// `aq` there, in daemon_path. Its grant is that machine's: the password file (copied
+// with `hc file write --on`, from stdin) and the token file are in a private temp
+// folder there, deleted when the grant expires or the panel closes. The notes paths
+// aq gives are that machine's; this computer's vault copy is watched and opened.
 // Usage by role (decision 140): a folded block above the footer; open, it reads
 // `aq usage --by-role --json` (with `--since 24h` while "Last 24 hours" is on):
 // a row per role with its share of the queue's output tokens, and its tokens per
@@ -70,11 +76,27 @@ const GRANT_MARGIN = 10000; // the panel stops trusting a grant this early
 // This panel process's own name for `aq admin --issue-token --client`.
 const CLIENT = `panel-${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36)}`;
 
-// `aq <args>` for a project, with AQ_PROJECT naming it (exec has no env option).
-const aq = (folder, args, opts = {}) => exec("env", [`AQ_PROJECT=${folder}`, AQ(folder), ...args], { cwd: folder, ...opts });
-// A command only the user may run: `aq <args>` with this process's token file
-// (AQ_ADMIN_TOKEN_FILE holds a path, not a secret).
-const aqUser = (folder, file, args, opts = {}) => exec("env", [`AQ_PROJECT=${folder}`, `AQ_ADMIN_TOKEN_FILE=${file}`, AQ(folder), ...args], { cwd: folder, ...opts });
+// The projects whose daemon is on another computer (load() fills this in):
+// folder -> { on: the machine's name in Herdr, path: the project's folder there }.
+const routes = new Map();
+const machineOf = (folder) => routes.get(folder)?.on ?? ""; // "" is this computer
+const aqAt = (route, folder, env, args, opts) => (route
+  ? exec("env", [`AQ_PROJECT=${route.path}`, ...env, AQ(route.path), ...args], { ...opts, on: route.on, cwd: route.path })
+  : exec("env", [`AQ_PROJECT=${folder}`, ...env, AQ(folder), ...args], { cwd: folder, ...opts }));
+// `aq <args>` for a project, with AQ_PROJECT naming it (exec has no env option),
+// on the computer of its daemon.
+const aq = (folder, args, opts = {}) => aqAt(routes.get(folder), folder, [], args, opts);
+// A command only the user may run: `aq <args>` with this process's token file on
+// that computer (AQ_ADMIN_TOKEN_FILE holds a path, not a secret).
+const aqUser = (folder, file, args, opts = {}) => aqAt(routes.get(folder), folder, [`AQ_ADMIN_TOKEN_FILE=${file}`], args, opts);
+const expandHome = (path, dir) => (path === "~" || path.startsWith("~/") ? dir + path.slice(1) : path);
+// A path `aq` gave from the daemon's computer, as this computer has it: what is
+// under `remote` (aq's project.notes) is under `local` (this computer's notes).
+function localNotesPath(path, remote, local) {
+  if (typeof path !== "string" || !remote || !local) return path;
+  const from = remote.replace(/\/+$/, "");
+  return path === from || path.startsWith(`${from}/`) ? local + path.slice(from.length) : path;
+}
 // A worker machine runs diskwatch through that user's shell (`hc exec` starts
 // programs without one), so ~/.zshenv's PATH and CLAUDE_CODE_TMPDIR apply. The
 // args follow as separate argv entries ("$@"), never joined into the string.
@@ -196,8 +218,11 @@ export default class Queue extends View {
     this.autoImplArmed = false; // the first click on auto_impl off -> on; the second switches
     this.autoDecideArmed = false; // the same for auto_decide
     this.headerMsg = null; // a header switch's error output, under the header
-    this.grant = null; // { file, expires }: this process's one token file (aq's grants are not per project)
-    this.tmp = null; // a private temp folder (mktemp -d, 0700) for the password and token files
+    this.grants = new Map(); // machine ("" for this one) -> { file, expires, folder, route }: this process's token file there (aq's grants are not per project)
+    this.remoteDirs = new Map(); // private temp folders on other machines: dir -> { on, deleteAt }
+    this.herdrMachines = null; // every name `hc machine ls` lists (this computer is not one), once read
+    this.remoteHomes = {}; // machine -> its home folder, for a daemon_path under ~
+    this.tmp = null; // a private temp folder (mktemp -d, 0700) here, for the password file and this computer's token file
     this.ask = null; // the open password box: { folder, run, id, busy }
     this.askSeq = 0;
     this.revertPlan = null; // a Revert's list, waiting for Confirm: { key, folder, id, plan }
@@ -216,6 +241,7 @@ export default class Queue extends View {
     this.findHere(cx);
     cx.timer.every(1000, (cx) => this.findHere(cx));
     cx.timer.every(5000, (cx) => cx.spawn(async (cx) => this.refreshRunning(cx)));
+    cx.timer.every(5000, () => this.sweepRemoteDirs());
     cx.timer.every(60000, (cx) => cx.spawn(async (cx) => this.loadDisk(cx, false)));
     cx.spawn(async (cx) => { await this.loadMachines(); await this.loadDisk(cx, false); });
     // Refresh whenever a task, result or review file changes (and every 30s).
@@ -288,11 +314,16 @@ export default class Queue extends View {
 
   async load(cx) {
     const next = {};
-    await Promise.all(this.folders().map(async (folder) => {
-      const cfg = await readTextFile(`${folder}/${CONFIG}`).catch(() => null);
-      if (cfg == null) { next[folder] = { queue: false }; return; }
+    const folders = this.folders();
+    const texts = await Promise.all(folders.map((folder) => readTextFile(`${folder}/${CONFIG}`).catch(() => null)));
+    const configs = texts.map((text) => (text == null ? null : parse(text)));
+    if (configs.some((c) => c?.daemon_herdr)) await this.loadHerdrMachines();
+    await Promise.all(folders.map(async (folder, i) => {
+      if (texts[i] == null) { routes.delete(folder); next[folder] = { queue: false }; return; }
+      try { await this.setRoute(folder, configs[i]); } catch (e) { next[folder] = { queue: true, error: String(e?.message ?? e) }; return; }
       const r = await aq(folder, ["status", "--json"]).catch((e) => ({ code: -1, stderr: String(e) }));
       const data = r?.code === 0 ? parse(r.stdout) : null;
+      if (data && routes.has(folder)) this.localizeNotes(data, configs[i]);
       next[folder] = data ? { queue: true, data, checkedAt: Date.now() } : { queue: true, error: errText(r, "aq status failed") };
     }));
     this.projects = next;
@@ -301,6 +332,39 @@ export default class Queue extends View {
     cx.notify();
     if (this.roleOpen) cx.spawn(async (cx) => this.loadRoleUsage(cx));
     if (this.view === "graph") await this.loadGraph(cx);
+  }
+
+  // Decision 180: where this project's `aq` runs. A daemon_herdr that
+  // `hc machine ls` does not list is this computer (or unknown): aq runs here.
+  async loadHerdrMachines() {
+    const r = await hc(["machine", "ls", "--json"]).catch(() => null);
+    const list = r?.code === 0 ? parse(r.stdout)?.machines : null;
+    if (Array.isArray(list)) this.herdrMachines = new Set(list.map((m) => m.name).filter(Boolean)); // else: the last list read
+  }
+  async setRoute(folder, config) {
+    const on = config?.daemon_herdr, path = config?.daemon_path;
+    if (typeof on !== "string" || typeof path !== "string" || !on || !path || !this.herdrMachines?.has(on)) { routes.delete(folder); return; }
+    if (!path.startsWith("~")) { routes.set(folder, { on, path }); return; }
+    // No shell opens up the ~ there: ask that machine for its home.
+    if (!this.remoteHomes[on]) {
+      routes.set(folder, { on, path }); // still that machine's project if it can't be reached now
+      const r = await exec("printenv", ["HOME"], { on });
+      const dir = (r?.stdout ?? "").trim();
+      if (r?.code !== 0 || !dir) throw new Error(errText(r, `no home folder from ${on}`));
+      this.remoteHomes[on] = dir;
+    }
+    routes.set(folder, { on, path: expandHome(path, this.remoteHomes[on]) });
+  }
+  // aq's notes folder and task files are paths on the daemon's computer. From here
+  // on they are this computer's, for watchFolder (notesDirs) and the Obsidian links.
+  localizeNotes(data, config) {
+    const remote = data.project?.notes;
+    if (!remote || !config?.vault || !config?.notes) return;
+    const local = `${fix(expandHome(String(config.vault), home())).replace(/\/+$/, "")}/${String(config.notes).replace(/^\/+|\/+$/g, "")}`;
+    data.project.notes = localNotesPath(remote, remote, local);
+    for (const task of data.tasks ?? []) {
+      if (task.files) task.files = Object.fromEntries(Object.entries(task.files).map(([k, path]) => [k, localNotesPath(path, remote, local)]));
+    }
   }
 
   // Decision 158: a ticked task that is no longer in To review (accepted, reverted, ...) is un-ticked.
@@ -405,12 +469,12 @@ export default class Queue extends View {
   // The admin grant: a user-only button runs at once while this process holds a
   // grant for the project that has not expired, else the password box opens first
   // and the button's action runs after the password is accepted.
-  grantOf() {
-    const g = this.grant;
+  grantOf(folder) {
+    const g = this.grants.get(machineOf(folder));
     return g && Date.now() < g.expires ? g : null;
   }
   guard(folder, run, cx) {
-    if (this.grantOf()) return run(cx);
+    if (this.grantOf(folder)) return run(cx);
     this.closePassword();
     const id = ++this.askSeq;
     this.ask = { folder, run, id, busy: false, typed: Date.now() };
@@ -455,20 +519,39 @@ export default class Queue extends View {
     this.password.set_value("");
     cx.notify();
     const { folder } = ask;
-    let pwFile = null, err = null;
+    const route = routes.get(folder) ?? null, machine = route?.on ?? "";
+    let pwFile = null, remoteDir = null, err = null;
     try {
       const dir = await this.tmpDir();
       pwFile = `${dir}/pw-${ask.id}`;
-      const tokenFile = this.grant?.file ?? `${dir}/token`;
+      let aqPwFile = pwFile, tokenFile;
+      if (route) {
+        remoteDir = await this.remoteTmpDir(route.on);
+        aqPwFile = `${remoteDir}/pw`;
+        tokenFile = `${remoteDir}/token`;
+      } else {
+        tokenFile = this.grants.get("")?.file ?? `${dir}/token`;
+      }
       await writeTextFile(pwFile, `${text}\n`, null);
-      const r = await aq(folder, ["admin", "--issue-token", "--to", "panel", "--client", CLIENT, "--token-file", tokenFile, "--password-file", pwFile], { timeout: 30000 })
+      if (route) await this.sendPassword(route.on, pwFile, aqPwFile);
+      const r = await aqAt(route, folder, [], ["admin", "--issue-token", "--to", "panel", "--client", CLIENT, "--token-file", tokenFile, "--password-file", aqPwFile], { timeout: 30000 })
         .catch((e) => ({ code: -1, stderr: String(e) }));
-      if (r?.code === 0) this.grant = { file: tokenFile, expires: Date.now() + GRANT_MS - GRANT_MARGIN };
-      else err = errText(r, "aq admin failed");
+      if (r?.code === 0) {
+        const expires = Date.now() + GRANT_MS - GRANT_MARGIN;
+        this.grants.set(machine, { file: tokenFile, expires, folder, route });
+        // The folder there goes once the token in it has expired.
+        const made = this.remoteDirs.get(remoteDir);
+        if (made) made.deleteAt = expires + GRANT_MARGIN;
+      } else err = errText(r, "aq admin failed");
     } catch (e) {
       err = String(e?.message ?? e);
     }
-    if (pwFile) exec("rm", ["-f", pwFile]).catch(() => null); // aq deletes it; this is for a failed run
+    // aq deletes the password file it reads; these are for a failed run, and the copy here.
+    if (pwFile) exec("rm", ["-f", pwFile]).catch(() => null);
+    if (remoteDir) {
+      if (err) this.removeRemoteDir(remoteDir);
+      else exec("rm", ["-f", `${remoteDir}/pw`], { on: route.on }).catch(() => null);
+    }
     if (this.ask?.id !== ask.id) return; // closed meanwhile
     if (err) {
       ask.busy = false; // the box stays, with aq's error under it
@@ -480,12 +563,43 @@ export default class Queue extends View {
     ask.run(cx);
     cx.notify();
   }
-  // The panel closing: end each grant (aq deletes the token file); an expired
-  // grant is cleaned by aq itself.
+  // A private folder (0700) on the daemon's computer, for one grant's password and token files.
+  async remoteTmpDir(on) {
+    const r = await exec("mktemp", ["-d"], { on });
+    const dir = (r?.stdout ?? "").trim();
+    if (r?.code !== 0 || !dir.startsWith("/") || dir.includes("\n")) throw new Error(errText(r, `mktemp on ${on} failed`));
+    this.remoteDirs.set(dir, { on, deleteAt: Infinity });
+    return dir;
+  }
+  // Copies the password file to the daemon's computer: made 0600 there first, then
+  // filled by `hc file write --on`, which reads it from stdin. Only paths are arguments.
+  async sendPassword(on, from, to) {
+    let r = await exec("sh", ["-c", 'umask 077 && : > "$1" && chmod 600 "$1"', "sh", to], { on });
+    if (r?.code !== 0) throw new Error(errText(r, `chmod on ${on} failed`));
+    r = await exec("sh", ["-c", 'hc file write --on "$1" "$2" < "$3"', "sh", on, to, from]);
+    if (r?.code !== 0) throw new Error(errText(r, `hc file write --on ${on} failed`));
+  }
+  // Deletes a temp folder this process made on another machine. If that machine
+  // can't be reached, it stays listed and the next sweep tries again.
+  async removeRemoteDir(dir) {
+    const made = this.remoteDirs.get(dir);
+    if (!made || made.removing) return;
+    made.removing = true;
+    const r = await exec("rm", ["-rf", "--", dir], { on: made.on, timeout: 5000 }).catch(() => null);
+    if (r?.code === 0) this.remoteDirs.delete(dir);
+    else { made.removing = false; made.deleteAt = Date.now() + 60000; }
+  }
+  sweepRemoteDirs() {
+    for (const [dir, made] of this.remoteDirs) if (Date.now() >= made.deleteAt) this.removeRemoteDir(dir);
+  }
+  // The panel closing: end each grant where it was issued (aq deletes the token
+  // file) and delete the temp folders on other machines; an expired grant is
+  // cleaned by aq itself.
   async close() {
-    const g = this.grant, folder = this.here ?? Object.keys(this.projects).find((f) => this.projects[f].queue);
-    this.grant = null;
-    if (g && folder) await aq(folder, ["admin", "--end-token", "--token-file", g.file], { timeout: 5000 }).catch(() => null);
+    const grants = [...this.grants.values()];
+    this.grants.clear();
+    await Promise.all(grants.map((g) => aqAt(g.route, g.folder, [], ["admin", "--end-token", "--token-file", g.file], { timeout: 5000 }).catch(() => null)));
+    await Promise.all([...this.remoteDirs.keys()].map((dir) => this.removeRemoteDir(dir)));
   }
 
   // A button's command: busy while it runs; its error output under the row.
@@ -498,7 +612,7 @@ export default class Queue extends View {
     delete this.errors[key];
     if (args[0] === "revert") this.revertPlan = null;
     try {
-      const tokenFile = this.grant.file;
+      const tokenFile = this.grantOf(folder).file;
       cx.spawn(async (cx) => {
         const r = await aqUser(folder, tokenFile, args, { timeout: 120000 }).catch((e) => ({ code: -1, stderr: String(e) }));
         this.busy.delete(key);
@@ -522,12 +636,17 @@ export default class Queue extends View {
       if (this.picked.has(key) && !this.busy.has(key)) by.set(r.folder, [...(by.get(r.folder) ?? []), r.task.id]);
     }
     if (by.size === 0) return;
-    const [first] = by.keys();
-    this.guard(first, (cx) => this.runAcceptPicked(by, cx), cx);
+    this.guardAcceptPicked(by, cx);
+  }
+  // A grant is one computer's: the password is asked once for each daemon's computer without one.
+  guardAcceptPicked(by, cx) {
+    const need = [...by.keys()].find((folder) => !this.grantOf(folder));
+    if (need) return this.guard(need, (cx) => this.guardAcceptPicked(by, cx), cx);
+    this.runAcceptPicked(by, cx);
   }
   runAcceptPicked(by, cx) {
-    const tokenFile = this.grant.file;
     for (const [folder, ids] of by) {
+      const tokenFile = this.grantOf(folder).file;
       const keys = ids.map((id) => `${folder}|${id}`);
       for (const k of keys) { this.busy.add(k); delete this.errors[k]; }
       try {
@@ -555,7 +674,7 @@ export default class Queue extends View {
     delete this.errors[key];
     this.revertPlan = null;
     try {
-      const tokenFile = this.grant.file;
+      const tokenFile = this.grantOf(folder).file;
       cx.spawn(async (cx) => {
         const r = await aqUser(folder, tokenFile, ["revert", id, "--list", "--json"], { timeout: 60000 }).catch((e) => ({ code: -1, stderr: String(e) }));
         this.busy.delete(key);
@@ -580,8 +699,9 @@ export default class Queue extends View {
     this.autoImplArmed = false;
     this.autoDecideArmed = false;
     this.headerMsg = null;
+    const tokenFile = this.grantOf(folder).file;
     cx.spawn(async (cx) => {
-      const r = await aqUser(folder, this.grant.file, args, { timeout: 60000 }).catch((e) => ({ code: -1, stderr: String(e) }));
+      const r = await aqUser(folder, tokenFile, args, { timeout: 60000 }).catch((e) => ({ code: -1, stderr: String(e) }));
       if (r?.code !== 0) this.headerMsg = errText(r, "aq set failed");
       await this.load(cx);
     });
@@ -618,8 +738,9 @@ export default class Queue extends View {
     this.guard(folder, (cx) => this.runStart(folder, cx), cx);
   }
   runStart(folder, cx) {
+    const tokenFile = this.grantOf(folder).file;
     cx.spawn(async (cx) => {
-      const r = await aqUser(folder, this.grant.file, ["ensure", "--start"]).catch((e) => ({ code: -1, stderr: String(e) }));
+      const r = await aqUser(folder, tokenFile, ["ensure", "--start"]).catch((e) => ({ code: -1, stderr: String(e) }));
       this.footerMsg = r?.code === 0 ? null : errText(r, "aq ensure failed");
       await this.load(cx);
     });
@@ -803,7 +924,7 @@ export default class Queue extends View {
     const row = (r) => {
       const { task, folder, project: proj } = r, machine = machineLabel(task, proj), key = `${folder}|${task.id}`, opened = this.open === key;
       const agent = agentOf(task), fail = task.status === "failed" ? this.failTab(task.id) : null;
-      const repo = task.repo && task.repo.replace(/\/+$/, "") !== folder ? task.repo.split("/").pop() : null;
+      const repo = task.repo && task.repo.replace(/\/+$/, "") !== (routes.get(folder)?.path ?? folder).replace(/\/+$/, "") ? task.repo.split("/").pop() : null;
       const err = this.errors[key];
       const conflict = Boolean(task.merge_conflict) && !isOver(task);
       return v_flex().id(`row-${key}`).rounded(8).when(opened, (el) => el.bg(t.raised))
