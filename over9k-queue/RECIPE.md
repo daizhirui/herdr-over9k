@@ -37,7 +37,7 @@ a 10px radius. Colours are theme names.
   Merged (`ansi2`) and Failed or dropped (`ansi1`), with a legend below. Hovering a
   bar shows each part's count in a tooltip. In All, the head names the project it
   is for.
-- **Footer**, with a 1px `border` above: "aq run is running" / "is not
+- **Footer**, with a 1px `border` above: "aq queue run is running" / "is not
   running" (with Start), folding open to each machine's volumes (free space
   per path), the agent folders' sizes, "Start disk_watch" when it isn't running,
   and Clean temp files.
@@ -56,16 +56,16 @@ a 10px radius. Colours are theme names.
 - **What it shows** comes from `aq status --json` and `disk_watch check --json`.
   It reads them again when the notes vault's `tasks/`, `results/` or `review/`
   change (`watchFolder`), and every 30 seconds; disk space every minute.
-- **Cards per day** comes from `aq stats --json --since 7d`, read when the block
+- **Cards per day** comes from `aq report stats --json --since 7d`, read when the block
   is opened and, while it is open, with every refresh of the panel.
 - **Groups:** proposed, proposed-drop and failed need you; verified impl tasks
   too when the project doesn't merge on its own (`auto_merge` off). Exp tasks
   end at verified, review tasks at reviewed.
 - **Buttons:**
-  - proposed: Approve (`aq approve`), a reason box and Reject (`aq reject`).
-  - proposed-drop: Drop (`aq approve`) or Keep the task (`aq reject`).
-  - verified impl without auto-merge: Keep (`aq keep`).
-  - Footer: Start (`aq ensure`), Start disk_watch (`disk_watch ensure`).
+  - proposed: Approve (`aq task approve`), a reason box and Reject (`aq task reject`).
+  - proposed-drop: Drop (`aq task approve`) or Keep the task (`aq task reject`).
+  - verified impl without auto-merge: Keep (`aq task keep`).
+  - Footer: Start (`aq queue ensure`), Start disk_watch (`disk_watch ensure`).
 - **Files** open in Over9k's Preview in the shown space, else the system's viewer.
 - **Go to agent** selects the agent's space and tab, then its pane.
 - **Clean temp files:** the first click lists what `disk_watch clean --json`
@@ -108,4 +108,4 @@ a 10px radius. Colours are theme names.
   it and no `.aq_config/merged.json` shows "这个队列还没启动过".
 - A proposed task shows in Needs you; Approve moves it on (as `aq status` shows).
 - A command that fails shows its error under the row.
-- The footer shows each machine's free space, and Start runs `aq ensure`.
+- The footer shows each machine's free space, and Start runs `aq queue ensure`.

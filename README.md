@@ -100,7 +100,7 @@ The agent queue (`aq`) of the project you're in, with **All** a tab away for
 every pinned project that has one. Tasks are grouped into Needs you, In
 progress, Drafts and Done; open one for its plan, its card, result and review
 (in the Preview), the agent working on it, and the buttons its state allows:
-Approve or Reject, Drop, Keep. The footer says whether `aq run` serves the
+Approve or Reject, Drop, Keep. The footer says whether `aq queue run` serves the
 project (with a Start button), and how much disk space each machine has left,
 with a two-click Clean for old temp files. Every change goes through `aq`
 itself; the panel never edits a task file. It needs a project set up for `aq`

@@ -2,7 +2,7 @@
 // the panel-body stack, id "queue"; over9k-tabs and over9k-pane have its button).
 // Design note: queue_panel.zh (2.1–2.4).
 // The panel is only a face for `aq`: every change of state is an `aq` command
-// (approve, reject, keep, ensure), run with AQ_PROJECT set to the project; it never
+// (task approve, task reject, task keep, queue ensure), run with AQ_PROJECT set to the project; it never
 // writes a task file. `aq` and `disk_watch` are found on the PATH of the user's shell,
 // here and on other machines (decision 182). What it shows comes from
 // `aq status --json` and `disk_watch check --json`
@@ -22,8 +22,8 @@
 // tasks it holds up, and how to release it.
 // Header: for the project you're in, auto_impl, auto_decide and auto_merge switches
 // (turning auto_impl or auto_decide on takes a second click; off takes one) and an
-// auto_impl max-hours box, each an `aq set`, and a mark when auto_impl stopped itself.
-// Footer: whether `aq run` serves the project (Start: `aq ensure --start`); free space
+// auto_impl max-hours box, each an `aq queue set`, and a mark when auto_impl stopped itself.
+// Footer: whether `aq queue run` serves the project (Start: `aq queue ensure --start`); free space
 // per machine and volume (this one's `disk_watch check --json`, each worker
 // machine's through `exec(…, { on })`, machines from `hc machine ls`); open, the
 // agent folders' sizes (`--usage`, runs du: read only while the footer is open);
@@ -32,11 +32,11 @@
 // with `--yes`).
 // To-review (decision 145): the tasks `aq status --json` marks `to_review` (auto-approved,
 // ended, not yet accepted or reverted), the one that ended first first. A row has Accept
-// (`aq accept <id>`) and Revert: it runs `aq revert <id> --list --json` and shows the
-// list of what would be taken back; Confirm then runs `aq revert <id> --yes`. A
+// (`aq task accept <id>`) and Revert: it runs `aq task revert <id> --list --json` and shows the
+// list of what would be taken back; Confirm then runs `aq task revert <id> --yes`. A
 // reverted task is in Done. Decision 158: each To-review row has a checkbox; the group's head
 // has an All checkbox and `Accept selected (N)` (off at 0), which runs one
-// `aq accept <id>...` per project with every ticked task. After a refresh a task no longer in
+// `aq task accept <id>...` per project with every ticked task. After a refresh a task no longer in
 // To review is un-ticked.
 // User-only buttons (approve, reject, keep, drop, accept, revert, the auto_impl / auto_decide / auto_merge / max-hours
 // switches, Start) need an admin grant (decisions 66–72): with none that is still
@@ -54,10 +54,10 @@
 // folder there, deleted when the grant expires or the panel closes. The notes paths
 // aq gives are that machine's; this computer's vault copy is watched and opened.
 // Usage by role (decision 140): a folded block above the footer; open, it reads
-// `aq usage --by-role --json` (with `--since 24h` while "Last 24 hours" is on):
+// `aq report usage --by-role --json` (with `--since 24h` while "Last 24 hours" is on):
 // a row per role with its share of the queue's output tokens, and its tokens per
 // model (input, cache write, cache read, output). Read only.
-// Task graph (decision 155): a List | Graph switch next to the tabs. Graph runs `aq graph --json`
+// Task graph (decision 155): a List | Graph switch next to the tabs. Graph runs `aq report graph --json`
 // (with `--all` while the "All tasks" switch is on) per shown project and draws each row's
 // `col`, `lanes_in` and `lanes_out` as cells of thin divs (nodes, vertical lines, elbows where a
 // lane merges in or forks out); at the right of a row: its label (<set_id>-<task_id>), the
@@ -83,7 +83,7 @@ const USAGE_TIMEOUT = 300000; // `--usage` runs du over the agent folders
 const PASSWORD_TIMEOUT = 60000; // the password box closes after this long with no input (decision 70)
 const ROLE_SINCE = "24h"; // the "Last 24 hours" switch of the usage by role
 const CARDS_SINCE = "7d"; // the days of the cards-per-day chart (decision 193)
-// The parts of a day's bar, from the bottom up: aq stats' field, the label, and the task
+// The parts of a day's bar, from the bottom up: aq report stats' field, the label, and the task
 // state whose colour it takes.
 const CARD_PARTS = [
   ["created", "Created", "draft"], ["dispatched", "Dispatched", "proposed"],
@@ -212,7 +212,7 @@ export default class Queue extends View {
     this.projects = {}; // folder -> { queue: bool, unstarted: bool (no MERGED yet), data: aq status --json, error }
     try { this.view = localStorage.getItem("queue.view") === "graph" ? "graph" : "list"; } catch { this.view = "list"; }
     try { this.graphAll = localStorage.getItem("queue.graphAll") === "1"; } catch { this.graphAll = false; }
-    this.graphs = {}; // folder -> { all, data: aq graph --json } or { all, error }
+    this.graphs = {}; // folder -> { all, data: aq report graph --json } or { all, error }
     this.graphSeq = 0; // a newer read makes an older one's answer stale
     this.open = null; // "folder|id" of the opened row
     this.graphOpen = {}; // folder -> id of the task selected in that project's graph (decision 169)
@@ -225,10 +225,10 @@ export default class Queue extends View {
     this.footerOpen = false;
     this.roleOpen = false; // the usage-by-role block is open
     this.roleRecent = false; // its "Last 24 hours" switch
-    this.roleUsage = null; // aq usage --by-role --json: { folder, since, data } or { folder, since, error }
+    this.roleUsage = null; // aq report usage --by-role --json: { folder, since, data } or { folder, since, error }
     this.roleSeq = 0; // a newer read makes an older one's answer stale
     this.cardsOpen = false; // the cards-per-day block is open
-    this.cardStats = null; // aq stats --json: { folder, days } or { folder, error }
+    this.cardStats = null; // aq report stats --json: { folder, days } or { folder, error }
     this.cardSeq = 0; // a newer read makes an older one's answer stale
     this.clean = {}; // machine -> { list, armed } after the first Clean click
     this.footerMsg = null;
@@ -300,7 +300,7 @@ export default class Queue extends View {
 
   reload() { this.kick?.(); }
 
-  // Whether `aq run` is running, checked on its own every 5s (stopping it
+  // Whether `aq queue run` is running, checked on its own every 5s (stopping it
   // changes no file, so the 30s load would show it stale). Writes the value the
   // footer reads and when it was checked; a failed or timed-out check changes nothing.
   async refreshRunning(cx) {
@@ -401,16 +401,16 @@ export default class Queue extends View {
     return Object.keys(this.projects).filter((f) => this.projects[f].queue);
   }
 
-  // The task graph of each shown project: `aq graph --json` (--all with the switch on).
+  // The task graph of each shown project: `aq report graph --json` (--all with the switch on).
   // Run on every load while Graph is shown, and on the switches.
   async loadGraph(cx) {
     if (checking()) return;
     const seq = ++this.graphSeq, all = this.graphAll;
     const folders = this.shownFolders().filter((f) => this.projects[f]?.queue);
     const got = await Promise.all(folders.map(async (folder) => {
-      const r = await aq(folder, ["graph", "--json", ...(all ? ["--all"] : [])], { timeout: 30000 }).catch((e) => ({ code: -1, stderr: String(e) }));
+      const r = await aq(folder, ["report", "graph", "--json", ...(all ? ["--all"] : [])], { timeout: 30000 }).catch((e) => ({ code: -1, stderr: String(e) }));
       const data = r?.code === 0 ? parse(r.stdout) : null;
-      return [folder, Array.isArray(data?.rows) ? { all, data } : { all, error: errText(r, "aq graph failed") }];
+      return [folder, Array.isArray(data?.rows) ? { all, data } : { all, error: errText(r, "aq report graph failed") }];
     }));
     if (seq !== this.graphSeq) return;
     this.graphs = Object.fromEntries(got);
@@ -461,30 +461,30 @@ export default class Queue extends View {
     cx.notify();
   }
 
-  // The usage by role of the project (aq usage --by-role --json, --since 24h
+  // The usage by role of the project (aq report usage --by-role --json, --since 24h
   // with the switch on). Run on open, on the switch, and with each load while open.
   async loadRoleUsage(cx) {
     const folder = this.queueFolder();
     if (!folder || checking()) return;
     const since = this.roleRecent ? ROLE_SINCE : null;
     const seq = ++this.roleSeq;
-    const r = await aq(folder, ["usage", "--by-role", "--json", ...(since ? ["--since", since] : [])], { timeout: 60000 }).catch((e) => ({ code: -1, stderr: String(e) }));
+    const r = await aq(folder, ["report", "usage", "--by-role", "--json", ...(since ? ["--since", since] : [])], { timeout: 60000 }).catch((e) => ({ code: -1, stderr: String(e) }));
     if (seq !== this.roleSeq) return;
     const data = r?.code === 0 ? parse(r.stdout) : null;
-    this.roleUsage = data ? { folder, since, data } : { folder, since, error: errText(r, "aq usage failed") };
+    this.roleUsage = data ? { folder, since, data } : { folder, since, error: errText(r, "aq report usage failed") };
     cx.notify();
   }
 
-  // The project's cards per day over the last 7 days (aq stats --json --since 7d).
+  // The project's cards per day over the last 7 days (aq report stats --json --since 7d).
   // Run on open, and with each load while open.
   async loadCardStats(cx) {
     const folder = this.queueFolder();
     if (!folder || checking()) return;
     const seq = ++this.cardSeq;
-    const r = await aq(folder, ["stats", "--json", "--since", CARDS_SINCE], { timeout: 60000 }).catch((e) => ({ code: -1, stderr: String(e) }));
+    const r = await aq(folder, ["report", "stats", "--json", "--since", CARDS_SINCE], { timeout: 60000 }).catch((e) => ({ code: -1, stderr: String(e) }));
     if (seq !== this.cardSeq) return;
     const days = r?.code === 0 ? parse(r.stdout)?.days : null;
-    this.cardStats = Array.isArray(days) ? { folder, days } : { folder, error: errText(r, "aq stats failed") };
+    this.cardStats = Array.isArray(days) ? { folder, days } : { folder, error: errText(r, "aq report stats failed") };
     cx.notify();
   }
 
@@ -644,14 +644,14 @@ export default class Queue extends View {
     const key = `${folder}|${id}`;
     this.busy.add(key);
     delete this.errors[key];
-    if (args[0] === "revert") this.revertPlan = null;
+    if (args[1] === "revert") this.revertPlan = null;
     try {
       const tokenFile = this.grantOf(folder).file;
       cx.spawn(async (cx) => {
         const r = await aqUser(folder, tokenFile, args, { timeout: 120000 }).catch((e) => ({ code: -1, stderr: String(e) }));
         this.busy.delete(key);
-        if (r?.code !== 0) this.errors[key] = errText(r, `aq ${args[0]} failed`);
-        else if (args[0] === "reject") this.reason.set_value("");
+        if (r?.code !== 0) this.errors[key] = errText(r, `aq ${args.slice(0, 2).join(" ")} failed`);
+        else if (args[1] === "reject") this.reason.set_value("");
         await this.load(cx);
       });
     } catch (e) {
@@ -662,7 +662,7 @@ export default class Queue extends View {
     cx.notify();
   }
 
-  // Decision 158: `aq accept <id>...` with every ticked task, one command per project.
+  // Decision 158: `aq task accept <id>...` with every ticked task, one command per project.
   acceptPicked(rows, cx) {
     const by = new Map();
     for (const r of rows) {
@@ -685,9 +685,9 @@ export default class Queue extends View {
       for (const k of keys) { this.busy.add(k); delete this.errors[k]; }
       try {
         cx.spawn(async (cx) => {
-          const r = await aqUser(folder, tokenFile, ["accept", ...ids], { timeout: 120000 }).catch((e) => ({ code: -1, stderr: String(e) }));
+          const r = await aqUser(folder, tokenFile, ["task", "accept", ...ids], { timeout: 120000 }).catch((e) => ({ code: -1, stderr: String(e) }));
           for (const k of keys) this.busy.delete(k);
-          if (r?.code !== 0) { const msg = errText(r, "aq accept failed"); for (const k of keys) this.errors[k] = msg; }
+          if (r?.code !== 0) { const msg = errText(r, "aq task accept failed"); for (const k of keys) this.errors[k] = msg; }
           await this.load(cx);
         });
       } catch (e) {
@@ -697,7 +697,7 @@ export default class Queue extends View {
     cx.notify();
   }
 
-  // Revert, first half: `aq revert <id> --list --json` (never asks, changes nothing);
+  // Revert, first half: `aq task revert <id> --list --json` (never asks, changes nothing);
   // its list shows under the row, and Confirm runs the second half (`--yes`).
   revertList(folder, id, cx) {
     this.guard(folder, (cx) => this.runRevertList(folder, id, cx), cx);
@@ -710,11 +710,11 @@ export default class Queue extends View {
     try {
       const tokenFile = this.grantOf(folder).file;
       cx.spawn(async (cx) => {
-        const r = await aqUser(folder, tokenFile, ["revert", id, "--list", "--json"], { timeout: 60000 }).catch((e) => ({ code: -1, stderr: String(e) }));
+        const r = await aqUser(folder, tokenFile, ["task", "revert", id, "--list", "--json"], { timeout: 60000 }).catch((e) => ({ code: -1, stderr: String(e) }));
         this.busy.delete(key);
         const plan = r?.code === 0 ? parse(r.stdout)?.plan : null;
         if (Array.isArray(plan)) this.revertPlan = { key, folder, id, plan };
-        else this.errors[key] = errText(r, "aq revert --list failed");
+        else this.errors[key] = errText(r, "aq task revert --list failed");
         cx.notify();
       });
     } catch (e) {
@@ -724,7 +724,7 @@ export default class Queue extends View {
     cx.notify();
   }
 
-  // `aq set <key> <value>` from the header; the error output shows under the
+  // `aq queue set <key> <value>` from the header; the error output shows under the
   // header. The project is read again at once, not at the next 30s.
   setOption(folder, args, cx) {
     this.guard(folder, (cx) => this.runOption(folder, args, cx), cx);
@@ -736,7 +736,7 @@ export default class Queue extends View {
     const tokenFile = this.grantOf(folder).file;
     cx.spawn(async (cx) => {
       const r = await aqUser(folder, tokenFile, args, { timeout: 60000 }).catch((e) => ({ code: -1, stderr: String(e) }));
-      if (r?.code !== 0) this.headerMsg = errText(r, "aq set failed");
+      if (r?.code !== 0) this.headerMsg = errText(r, "aq queue set failed");
       await this.load(cx);
     });
     cx.notify();
@@ -744,28 +744,28 @@ export default class Queue extends View {
 
   // auto_impl / auto_decide: off -> on takes two clicks (the first only asks); back takes one.
   toggleAutoImpl(folder, on, cx) {
-    if (on) return this.setOption(folder, ["set", "auto_impl", "off"], cx);
+    if (on) return this.setOption(folder, ["queue", "set", "auto_impl", "off"], cx);
     if (!this.autoImplArmed) { this.autoImplArmed = true; this.autoDecideArmed = false; this.headerMsg = null; return cx.notify(); }
-    this.setOption(folder, ["set", "auto_impl", "on"], cx);
+    this.setOption(folder, ["queue", "set", "auto_impl", "on"], cx);
   }
   toggleAutoDecide(folder, on, cx) {
-    if (on) return this.setOption(folder, ["set", "auto_decide", "off"], cx);
+    if (on) return this.setOption(folder, ["queue", "set", "auto_decide", "off"], cx);
     if (!this.autoDecideArmed) { this.autoDecideArmed = true; this.autoImplArmed = false; this.headerMsg = null; return cx.notify(); }
-    this.setOption(folder, ["set", "auto_decide", "on"], cx);
+    this.setOption(folder, ["queue", "set", "auto_decide", "on"], cx);
   }
 
   toggleAutoMerge(folder, on, cx) {
-    this.setOption(folder, ["set", "auto_merge", on ? "off" : "on"], cx);
+    this.setOption(folder, ["queue", "set", "auto_merge", on ? "off" : "on"], cx);
   }
 
   // Enter in the max-hours box: a positive number sets the limit, empty clears it.
   submitMaxHours(cx) {
     const folder = this.here, text = this.maxHoursInput.value().trim();
     if (!folder || !this.projects[folder]?.queue) return;
-    if (text === "") return this.setOption(folder, ["set", "auto_impl_max_hours", "off"], cx);
+    if (text === "") return this.setOption(folder, ["queue", "set", "auto_impl_max_hours", "off"], cx);
     const n = Number(text);
     if (!Number.isFinite(n) || n <= 0) { this.headerMsg = "Max hours must be a positive number (empty to clear)"; return cx.notify(); }
-    this.setOption(folder, ["set", "auto_impl_max_hours", String(n)], cx);
+    this.setOption(folder, ["queue", "set", "auto_impl_max_hours", String(n)], cx);
   }
 
   startQueue(folder, cx) {
@@ -774,8 +774,8 @@ export default class Queue extends View {
   runStart(folder, cx) {
     const tokenFile = this.grantOf(folder).file;
     cx.spawn(async (cx) => {
-      const r = await aqUser(folder, tokenFile, ["ensure", "--start"]).catch((e) => ({ code: -1, stderr: String(e) }));
-      this.footerMsg = r?.code === 0 ? null : errText(r, "aq ensure failed");
+      const r = await aqUser(folder, tokenFile, ["queue", "ensure", "--start"]).catch((e) => ({ code: -1, stderr: String(e) }));
+      this.footerMsg = r?.code === 0 ? null : errText(r, "aq queue ensure failed");
       await this.load(cx);
     });
   }
@@ -896,25 +896,25 @@ export default class Queue extends View {
       if (busy) return [div().text_size(11.5).text_color(t.dim).child("Running…")];
       if (task.to_review) {
         if (this.revertPlan?.key === `${folder}|${id}`) return [
-          button(`revert-yes-${id}`, "Confirm revert", (cx) => this.act(folder, id, ["revert", id, "--yes"], cx), t.ansi1),
+          button(`revert-yes-${id}`, "Confirm revert", (cx) => this.act(folder, id, ["task", "revert", id, "--yes"], cx), t.ansi1),
           button(`revert-no-${id}`, "Cancel", () => { this.revertPlan = null; }),
         ];
         return [
-          button(`accept-${id}`, "Accept", (cx) => this.act(folder, id, ["accept", id], cx), t.accent),
+          button(`accept-${id}`, "Accept", (cx) => this.act(folder, id, ["task", "accept", id], cx), t.accent),
           button(`revert-${id}`, "Revert", (cx) => this.revertList(folder, id, cx), t.ansi1),
         ];
       }
       if (task.status === "proposed") return [
-        button(`approve-${id}`, "Approve", (cx) => this.act(folder, id, ["approve", id], cx), t.accent),
+        button(`approve-${id}`, "Approve", (cx) => this.act(folder, id, ["task", "approve", id], cx), t.accent),
         Input.new(this.reason).flex_1().min_w(80).h(22).px(6).rounded(5).bg(t.raised).text_size(11.5).text_color(t.foreground),
-        button(`reject-${id}`, "Reject", (cx) => { const why = this.reason.value().trim(); this.act(folder, id, ["reject", id, ...(why ? [why] : [])], cx); }),
+        button(`reject-${id}`, "Reject", (cx) => { const why = this.reason.value().trim(); this.act(folder, id, ["task", "reject", id, ...(why ? [why] : [])], cx); }),
       ];
       if (task.status === "proposed-drop") return [
-        button(`drop-${id}`, "Drop", (cx) => this.act(folder, id, ["approve", id], cx), t.ansi1),
-        button(`undrop-${id}`, "Keep the task", (cx) => this.act(folder, id, ["reject", id], cx)),
+        button(`drop-${id}`, "Drop", (cx) => this.act(folder, id, ["task", "approve", id], cx), t.ansi1),
+        button(`undrop-${id}`, "Keep the task", (cx) => this.act(folder, id, ["task", "reject", id], cx)),
       ];
       if (task.status === "verified" && task.role === "impl" && !project?.auto_merge && !task.merge_conflict) return [
-        button(`keep-${id}`, "Keep", (cx) => this.act(folder, id, ["keep", id], cx), t.accent),
+        button(`keep-${id}`, "Keep", (cx) => this.act(folder, id, ["task", "keep", id], cx), t.accent),
       ];
       return [];
     };
@@ -1007,7 +1007,7 @@ export default class Queue extends View {
     };
 
     // Cards per day (decision 193): a folded block above the usage by role; open, it reads
-// `aq stats --json --since 7d`: a stacked bar per day (created, dispatched, merged, failed or
+// `aq report stats --json --since 7d`: a stacked bar per day (created, dispatched, merged, failed or
 // dropped, in decision 149's colours) with a legend; a bar's tooltip has each part's count.
 // Read only.
 // Task graph (decision 155). A row is a strip of cells, one per column; a cell is two thin
@@ -1132,7 +1132,7 @@ export default class Queue extends View {
             cx.notify();
           })
           .child(svg(`mods/workspace-chrome/chevron-${this.footerOpen ? "down" : "right"}.svg`).size(11).flex_none().text_color(t.dim))
-          .child(div().flex_1().text_size(11.5).text_color(t.muted).child(proj ? `aq run is ${proj.running ? "running" : "not running"}${hereP.checkedAt ? ` · ${Math.max(0, Math.floor((Date.now() - hereP.checkedAt) / 1000))}s ago` : ""}` : "Queue and disks"))
+          .child(div().flex_1().text_size(11.5).text_color(t.muted).child(proj ? `aq queue run is ${proj.running ? "running" : "not running"}${hereP.checkedAt ? ` · ${Math.max(0, Math.floor((Date.now() - hereP.checkedAt) / 1000))}s ago` : ""}` : "Queue and disks"))
           .when(Boolean(proj) && !proj.running, (el) => el.child(button("aq-ensure", "Start", (cx) => this.startQueue(this.here, cx), t.accent))))
         .when(Boolean(this.footerMsg), (el) => el.child(div().text_size(11).text_color(t.ansi1).whitespace_normal().child(this.footerMsg)))
         .when(this.footerOpen && Boolean(qf), (el) => el.child(v_flex().id("footer-body").max_h(260).overflow_y_scrollbar()
@@ -1271,7 +1271,7 @@ export default class Queue extends View {
         .child(div().flex_1())
         .child(tab("view-list", "List", this.view === "list", (cx) => this.setView("list", cx)))
         .child(tab("view-graph", "Graph", this.view === "graph", (cx) => this.setView("graph", cx)))
-        .when(this.view === "graph", (el) => el.child(div().id("graph-all").tooltip("Also the tasks that ended more than 24 hours ago and the archived ones (aq graph --all)").child(tab("graph-all-sw", "All tasks", this.graphAll, (cx) => this.setGraphAll(!this.graphAll, cx))))))
+        .when(this.view === "graph", (el) => el.child(div().id("graph-all").tooltip("Also the tasks that ended more than 24 hours ago and the archived ones (aq report graph --all)").child(tab("graph-all-sw", "All tasks", this.graphAll, (cx) => this.setGraphAll(!this.graphAll, cx))))))
       .child(v_flex().id("queue-scroll").flex_1().min_h(0).overflow_y_scrollbar().px(8).pb(8)
         .when(noQueue && !hereP.unstarted, (el) => el.child(div().px(8).py(6).text_size(12).text_color(t.dim).child(`No queue in this project (no ${CONFIG} in ${this.name(this.here)})`)))
         .children(unstarted.map((f) => div().px(8).py(6).text_size(12).text_color(t.dim).whitespace_normal().child(`This queue has not been started yet (no ${MERGED} in ${this.name(f)})`)))
