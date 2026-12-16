@@ -8,6 +8,8 @@ __pycache__/
 *.pyc
 *.before-over9k
 *.before-update
+# This computer's model servers; written by you, here too with --symlink-install.
+over9k*/mods/over9k-new-menu/servers.json
 # Frames the Preview writes while it runs.
 over9k/mods/over9k-preview-screen/*.jpg
 over9k-preview/mods/over9k-preview-screen/*.jpg

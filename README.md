@@ -253,6 +253,14 @@ Antigravity's subagents. Claude Code and Antigravity agents' details find
 their terminal through `/proc` on Linux and `ps` on macOS. On Windows Claude
 Code's ask herdr-core for it, and Antigravity's are left out.
 
+**Working on Over9k?** `sh install.sh --symlink-install` links each mod to its
+folder in your clone instead of copying it, so your changes are live (the layout
+and key bindings are still copied). A mod you had as a copy is replaced by the
+link; its `servers.json` moves into the clone, or, if the clone already has a
+different one, is kept in `mods/<name>.before-symlink/`. Without the option the
+installer leaves linked mods alone, and `--uninstall` removes the links, never
+the clone's folders. Not in `install.ps1`.
+
 ## Shortcuts
 
 | | Linux and Windows | macOS |

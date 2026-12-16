@@ -15,16 +15,20 @@
 #   --no-claude    leave Claude Code's settings alone (turn things on later in
 #                  Over9k's Options instead)
 #   --yes          don't ask
+#   --symlink-install  for working on Over9k: each mod is a symlink to its folder
+#                  here instead of a copy, so changes here are live (the mods
+#                  then write their own files, like servers.json, here too)
 set -eu
 
-home_dir="" claude=ask yes=no mode=install share=over9k
+home_dir="" claude=ask yes=no mode=install share=over9k symlink=no
 while [ $# -gt 0 ]; do
   case "$1" in
     --home) home_dir=${2:?--home needs a folder}; shift ;;
     --no-claude) claude=no ;;
     --yes|-y) yes=yes ;;
     --uninstall) mode=uninstall ;;
-    -h|--help) sed -n '2,18s/^# \{0,1\}//p' "$0"; exit 0 ;;
+    --symlink-install) symlink=yes ;;
+    -h|--help) sed -n '2,21s/^# \{0,1\}//p' "$0"; exit 0 ;;
     over9k*) share=${1%/} ;;
     *) echo "Unknown option: $1 (see --help)" >&2; exit 2 ;;
   esac
@@ -151,9 +155,51 @@ if [ "$layout" = yes ]; then
   printf '{"path": %s, "commit": %s, "branch": %s, "version": %s}\n' "$(json "$root")" "$(json "$commit")" "$(json "$branch")" "$(json "$version")" > "$data/source.json"
 fi
 
+# --symlink-install: $mods_dir/<name> becomes a link to the mod's folder here. A
+# copy that's there first gives up the files the mod wrote itself: into the folder
+# here where it has none by that name, else (and different) into <name>.before-symlink.
+link_mod() { # link_mod <name>
+  src="$here/mods/$1" dest="$mods_dir/$1"
+  if [ -L "$dest" ] && [ "$dest" -ef "$src" ]; then
+    say "  $1: already linked"; return
+  fi
+  # The link is made first: where ln can't make one (Git Bash copies instead),
+  # nothing has been touched yet.
+  new="$dest.symlink-new.$$"
+  if ! ln -s "$src" "$new" || [ ! -L "$new" ]; then
+    rm -rf "$new"; echo "Can't make symlinks here: run without --symlink-install" >&2; exit 1
+  fi
+  if [ -d "$dest" ]; then
+    (cd "$dest" && find . -type f) | while read -r f; do
+      f=${f#./}
+      case "$1/$f" in over9k-new-menu/servers.json|*.error) ;; *) continue ;; esac
+      if [ ! -e "$src/$f" ]; then
+        mkdir -p "$src/$(dirname "$f")"; cp "$dest/$f" "$src/$f"
+        say "  $1: kept $f in $src"
+      elif ! cmp -s "$dest/$f" "$src/$f"; then
+        keep="$dest.before-symlink/$f" n=1
+        while [ -e "$keep" ] && ! cmp -s "$dest/$f" "$keep"; do
+          keep="$dest.before-symlink/$f.$n" n=$((n + 1))
+        done
+        mkdir -p "$(dirname "$keep")"; cp "$dest/$f" "$keep"
+        say "  $1: $src has its own $f; yours is kept as $keep"
+      fi
+    done
+  fi
+  rm -rf "$dest"
+  mv "$new" "$dest"
+  say "  $1: linked"
+}
+
 # The mods. Files the mods write themselves aren't replaced on an update.
+copied=0 linked=0
 for d in "$here"/mods/*/; do
   name=$(basename "$d") dest="$mods_dir/$name"
+  if [ "$symlink" = yes ]; then link_mod "$name"; linked=$((linked + 1)); continue; fi
+  if [ -L "$dest" ] && [ "$dest" -ef "$d" ]; then
+    say "  $name: linked: run with --symlink-install, or remove the link"; continue
+  fi
+  copied=$((copied + 1))
   mkdir -p "$dest"
   (cd "$d" && find . -type f ! -name 'gpui-kit.d.ts' ! -name 'herdr.d.ts' ! -name 'jsconfig.json' ! -name '*.pyc') | while read -r f; do
     case "$name/${f#./}" in over9k-new-menu/servers.json) [ -f "$dest/${f#./}" ] && continue ;; esac
@@ -167,7 +213,7 @@ for d in "$here"/mods/*/; do
   done
   chmod +x "$dest"/*.sh 2>/dev/null || true
 done
-say "  Mods: $(ls -d "$here"/mods/*/ | wc -l | tr -d ' ') copied"
+if [ "$symlink" = yes ]; then say "  Mods: $linked linked"; else say "  Mods: $copied copied"; fi
 
 if [ "$layout" = yes ]; then
   # The layout (a changed copy of an earlier one is kept beside it).
