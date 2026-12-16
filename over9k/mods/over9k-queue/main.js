@@ -17,6 +17,9 @@
 // and state, failures; a click opens it: the plan delta, the task's files (in
 // Preview), the agent working on it or its FAIL-<id> tab, and the buttons its
 // state allows. A command that fails shows its error output under the row.
+// Jammed (decision 194): while `jam` of a shown project's `aq status --json` is not null, a banner
+// above the tabs says for how many minutes, with a line per root: the task, its state, how many
+// tasks it holds up, and how to release it.
 // Header: for the project you're in, auto_impl, auto_decide and auto_merge switches
 // (turning auto_impl or auto_decide on takes a second click; off takes one) and an
 // auto_impl max-hours box, each an `aq set`, and a mark when auto_impl stopped itself.
@@ -1210,6 +1213,22 @@ export default class Queue extends View {
               .child(`${m} · ${usageLine(usageSum({ [m]: u }))}`)))))));
     };
 
+    // Decision 194: a block per shown project whose queue is jammed; `jam` is null otherwise.
+    const jamBanner = (folders) => v_flex().id("jam-banner").flex_none().max_h(180).overflow_y_scrollbar().px(8).pt(8).gap(6)
+      .children(folders.map((f) => {
+        const { jam, tasks } = this.projects[f].data;
+        return v_flex().id(`jam-${f}`).px(10).py(7).gap(4).rounded(8).bg(t.ansi1 + "1f").border_1().border_color(t.ansi1)
+          .text_size(11.5).line_height("16px")
+          .child(div().font_semibold().text_color(t.ansi1).whitespace_normal()
+            .child(`⚠ ${this.mode === "all" ? `${this.name(f)}: ` : ""}Queue jammed for ${jam.minutes} min`))
+          .children((jam.roots ?? []).map((root, i) => {
+            const task = (tasks ?? []).find((x) => x.id === root.task);
+            return div().id(`jam-${f}-${i}`).whitespace_normal().text_color(t.foreground)
+              .child(`${task ? shownId(task) : root.task} · ${root.status} · holds up ${root.count} · ${root.release}`);
+          }));
+      }));
+    const jammed = shownFolders.filter((f) => this.projects[f]?.data?.jam);
+
     const noQueue = showHere && hereP && !hereP.queue;
     const unstarted = (showHere ? [this.here] : Object.keys(this.projects)).filter((f) => this.projects[f]?.unstarted);
     const counts = GROUPS.filter(([k]) => k !== "done" && groups[k].length).map(([k, label]) => `${groups[k].length} ${label.toLowerCase()}`);
@@ -1245,6 +1264,7 @@ export default class Queue extends View {
           .child(button("auto-decide-cancel", "Cancel", () => { this.autoDecideArmed = false; }))))
         .when(Boolean(this.headerMsg), (el) => el.child(div().mx(14).mb(8).px(8).py(5).rounded(6).bg(t.ansi1 + "1f").text_size(11.5)
           .line_height("16px").text_color(t.ansi1).whitespace_normal().child(this.headerMsg))))
+      .when(jammed.length > 0, (el) => el.child(jamBanner(jammed)))
       .child(h_flex().flex_wrap().min_h(30).gap(2).px(8).pt(5).items_center().text_size(11.5)
         .when(Boolean(this.here), (el) => el.child(tab("here", this.name(this.here), showHere, () => this.setMode("here"))))
         .child(tab("all", "All", !showHere, () => this.setMode("all")))
