@@ -13,7 +13,7 @@
 // and the one you're in; each row names its project). The config's values are read
 // from `.aq_config/merged.json`, which aq writes (decision 189); while a project has
 // no merged.json, the panel says its queue has not been started and runs no aq for it.
-// Groups: Needs you, Blocked (with its reason), 待审(自动批准) (to-review), 方案审核 (set review), In progress, Drafts, Done (folded). A row: id, title, role
+// Groups: Needs you, Blocked (with its reason), To review (auto-approved), Set review, In progress, Drafts, Done (folded). A row: id, title, role
 // and state, failures; a click opens it: the plan delta, the task's files (in
 // Preview), the agent working on it or its FAIL-<id> tab, and the buttons its
 // state allows. A command that fails shows its error output under the row.
@@ -118,7 +118,7 @@ const errText = (r, fallback) => ((r?.stderr ?? "").trim() || (r?.stdout ?? "").
 // project doesn't merge on its own (auto_merge off); exp tasks end at verified,
 // review tasks at reviewed.
 const GROUPS = [
-  ["need", "Needs you"], ["blocked", "Blocked"], ["review", "待审(自动批准)"], ["setreview", "方案审核"], ["active", "In progress"], ["draft", "Drafts"], ["done", "Done"],
+  ["need", "Needs you"], ["blocked", "Blocked"], ["review", "To review (auto-approved)"], ["setreview", "Set review"], ["active", "In progress"], ["draft", "Drafts"], ["done", "Done"],
 ];
 // A verified task whose merge conflicted waits for you even with auto_merge on,
 // until a resolve card exists (resolved_by, or a task that resolves it and
@@ -943,7 +943,7 @@ export default class Queue extends View {
           })))
           .child(div().flex_none().text_size(11.5).text_color(t.dim).child(shownId(task)))
           .child(div().flex_1().min_w(0).truncate().text_size(12.5).child(task.title || task.id))
-          .when(Boolean(task.set_review_state) && task.set_review_round != null, (el) => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child(`第 ${task.set_review_round} 轮`)))
+          .when(Boolean(task.set_review_state) && task.set_review_round != null, (el) => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child(`round ${task.set_review_round}`)))
           .when(task.fails > 0, (el) => el.child(div().flex_none().text_size(10.5).text_color(t.ansi1).child(`×${task.fails}`)))
           .when(Boolean(agent) && !opened, (el) => el.child(div().flex_none().size(6).rounded(3).bg(t.ansi2)))
           .child(badge(task.role ?? "?"))
@@ -953,7 +953,7 @@ export default class Queue extends View {
           .when(Boolean(repo), (el) => el.child(div().flex_none().max_w(80).truncate().text_size(10.5).text_color(t.dim).child(repo)))
           .when(this.mode === "all", (el) => el.child(div().flex_none().max_w(90).truncate().text_size(10.5).text_color(t.muted).child(this.name(folder)))))
         .when(task.status === "blocked", (el) => el.child(div().id(`why-${key}`).px(8).pb(5).pl(30).text_size(11.5).line_height("16px")
-          .text_color(task.blocked_reason ? t.ansi3 : t.dim).whitespace_normal().child(task.blocked_reason || "没有写原因")))
+          .text_color(task.blocked_reason ? t.ansi3 : t.dim).whitespace_normal().child(task.blocked_reason || "no reason given")))
         .when(opened, (el) => el.child(detail(r, key)))
         // A command that failed: its error output, under the row.
         .when(Boolean(err), (el) => el.child(div().mx(8).mb(6).px(8).py(5).rounded(6).bg(t.ansi1 + "1f").text_size(11.5)
@@ -1058,7 +1058,7 @@ export default class Queue extends View {
                 .child(div().flex_1().min_w(0).truncate().text_size(12.5).child(g.title || g.id))
                 .child(badge(g.status ?? "?", ...statusColor(g.status))))
               .when(task.status === "blocked", (el) => el.child(div().px(8).pb(5).pl(30).text_size(11.5).line_height("16px")
-                .text_color(task.blocked_reason ? t.ansi3 : t.dim).whitespace_normal().child(task.blocked_reason || "没有写原因")))
+                .text_color(task.blocked_reason ? t.ansi3 : t.dim).whitespace_normal().child(task.blocked_reason || "no reason given")))
               .child(detail({ task, folder: f, tasks, project: this.projects[f]?.data?.project }, key))
               .when(Boolean(err), (el) => el.child(div().mx(8).mb(6).px(8).py(5).rounded(6).bg(t.ansi1 + "1f").text_size(11.5)
                 .line_height("16px").text_color(t.ansi1).whitespace_normal().child(err))));
@@ -1183,8 +1183,8 @@ export default class Queue extends View {
         .child(tab("view-graph", "Graph", this.view === "graph", (cx) => this.setView("graph", cx)))
         .when(this.view === "graph", (el) => el.child(div().id("graph-all").tooltip("Also the tasks that ended more than 24 hours ago and the archived ones (aq graph --all)").child(tab("graph-all-sw", "All tasks", this.graphAll, (cx) => this.setGraphAll(!this.graphAll, cx))))))
       .child(v_flex().id("queue-scroll").flex_1().min_h(0).overflow_y_scrollbar().px(8).pb(8)
-        .when(noQueue && !hereP.unstarted, (el) => el.child(div().px(8).py(6).text_size(12).text_color(t.dim).child(`此项目没有队列(no ${CONFIG} in ${this.name(this.here)})`)))
-        .children(unstarted.map((f) => div().px(8).py(6).text_size(12).text_color(t.dim).whitespace_normal().child(`这个队列还没启动过(no ${MERGED} in ${this.name(f)})`)))
+        .when(noQueue && !hereP.unstarted, (el) => el.child(div().px(8).py(6).text_size(12).text_color(t.dim).child(`No queue in this project (no ${CONFIG} in ${this.name(this.here)})`)))
+        .children(unstarted.map((f) => div().px(8).py(6).text_size(12).text_color(t.dim).whitespace_normal().child(`This queue has not been started yet (no ${MERGED} in ${this.name(f)})`)))
         .children(errorsShown.map((f) => div().mx(8).my(4).px(8).py(5).rounded(6).bg(t.ansi1 + "1f").text_size(11.5).text_color(t.ansi1).whitespace_normal()
           .child(`${this.name(f)}: ${this.projects[f].error}`)))
         .when(this.view === "list" && !noQueue && !rows.length && !errorsShown.length && (shownFolders.length || !unstarted.length), (el) => el.child(div().px(8).py(6).text_size(12).text_color(t.dim)
