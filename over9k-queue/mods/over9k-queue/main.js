@@ -970,7 +970,7 @@ export default class Queue extends View {
           .when(Boolean(task.set_review_state) && task.set_review_round != null, (el) => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child(`round ${task.set_review_round}`)))
           .when(task.fails > 0, (el) => el.child(div().flex_none().text_size(10.5).text_color(t.ansi1).child(`×${task.fails}`)))
           .when(Boolean(agent) && !opened, (el) => el.child(div().flex_none().size(6).rounded(3).bg(t.ansi2)))
-          .child(badge(task.role ?? "?"))
+          .child(badge(`${task.expedited ? "↑" : ""}${task.role ?? "?"}`))
           .when(Boolean(machine), (el) => el.child(badge(machine)))
           .child(badge(task.status ?? "?", ...statusColor(task.status)))
           .when(conflict, (el) => el.child(badge("merge conflict", t.ansi1)))
