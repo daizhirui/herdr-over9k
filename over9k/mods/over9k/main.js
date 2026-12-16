@@ -6,9 +6,10 @@
 // switch, right-click for its menu, drag to reorder.
 // Projects are git repos in the projects folder (Options › Folders) and folders with a CLAUDE.md,
 // AGENTS.md or .claude folder, plus ones pinned from the right-click menu, less hidden ones; with no open space they stay listed in a folded "Not open" section.
-// Every terminal and agent lists under the project or space its live folder is
-// in (any other folder gets a row of its own; ~ itself is the home space), so
-// there's no separate Agents section. Rows show the GitHub link, uncommitted
+// A terminal or agent in a space someone named lists under that space. Every
+// other one lists under the project or space its live folder is in (any other
+// folder gets a row of its own; ~ itself is the home space), so there's no
+// separate Agents section. Rows show the GitHub link, uncommitted
 // files, unpushed/unpulled commits and open PRs, each one clickable.
 
 import { View, div, image, svg } from "gpui-kit";
@@ -1044,11 +1045,12 @@ export default class Spaces extends View {
     });
   }
 
-  // Which row each terminal lists under: the space or project its live folder is
-  // in (the most specific folder wins); at ~ itself, the home space; anywhere
-  // else, a row of its own for that folder (its repo's top when it's in one).
-  // Only this computer's; another machine's stay with their space. Map key ->
-  // panes, key a space id or "d:<folder>" for a project or folder with no space.
+  // Which row each terminal lists under. In a space someone named, that space,
+  // whatever its folder. Else the space or project its live folder is in (the
+  // most specific folder wins); at ~ itself, the home space; anywhere else, a row
+  // of its own for that folder (its repo's top when it's in one). Another
+  // machine's stay with their space. Map key -> panes, key a space id or
+  // "d:<folder>" for a project or folder with no space.
   assign(sp, ps) {
     const spaceOfTab = new Map();
     for (const s of sp) for (const tab of s.tabs ?? []) spaceOfTab.set(tab.id, s);
@@ -1067,7 +1069,7 @@ export default class Spaces extends View {
       const mine = p.terminal && spaceOfTab.get(p.tab);
       if (!mine) continue;
       let key = mine.id;
-      if (!mine.machine && p.cwd) {
+      if (!mine.machine && !mine.named && p.cwd) {
         const cwd = this.worksIn(p.terminal, trim(p.cwd) || "/");
         const best = places.filter((x) => inside(cwd, x.dir)).sort((a, b) => b.dir.length - a.dir.length)[0];
         // Further in than its place: maybe in a worktree there (<repo>/.claude/worktrees/<name>).
