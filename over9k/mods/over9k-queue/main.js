@@ -79,6 +79,13 @@ const DISK_WATCH = viaShell("disk_watch");
 const USAGE_TIMEOUT = 300000; // `--usage` runs du over the agent folders
 const PASSWORD_TIMEOUT = 60000; // the password box closes after this long with no input (decision 70)
 const ROLE_SINCE = "24h"; // the "Last 24 hours" switch of the usage by role
+const CARDS_SINCE = "7d"; // the days of the cards-per-day chart (decision 193)
+// The parts of a day's bar, from the bottom up: aq stats' field, the label, and the task
+// state whose colour it takes.
+const CARD_PARTS = [
+  ["created", "Created", "draft"], ["dispatched", "Dispatched", "proposed"],
+  ["merged", "Merged", "merged"], ["failed_or_dropped", "Failed or dropped", "failed"],
+];
 const GRANT_MS = 30 * 60000; // an admin grant lasts 30 minutes (decision 68)
 const GRANT_MARGIN = 10000; // the panel stops trusting a grant this early
 // This panel process's own name for `aq admin --issue-token --client`.
@@ -217,6 +224,9 @@ export default class Queue extends View {
     this.roleRecent = false; // its "Last 24 hours" switch
     this.roleUsage = null; // aq usage --by-role --json: { folder, since, data } or { folder, since, error }
     this.roleSeq = 0; // a newer read makes an older one's answer stale
+    this.cardsOpen = false; // the cards-per-day block is open
+    this.cardStats = null; // aq stats --json: { folder, days } or { folder, error }
+    this.cardSeq = 0; // a newer read makes an older one's answer stale
     this.clean = {}; // machine -> { list, armed } after the first Clean click
     this.footerMsg = null;
     this.autoImplArmed = false; // the first click on auto_impl off -> on; the second switches
@@ -338,6 +348,7 @@ export default class Queue extends View {
     this.syncMaxHours();
     cx.notify();
     if (this.roleOpen) cx.spawn(async (cx) => this.loadRoleUsage(cx));
+    if (this.cardsOpen) cx.spawn(async (cx) => this.loadCardStats(cx));
     if (this.view === "graph") await this.loadGraph(cx);
   }
 
@@ -461,7 +472,20 @@ export default class Queue extends View {
     cx.notify();
   }
 
-  // The project disk_watch and the usage by role are read for: the one you're in, else any with a queue.
+  // The project's cards per day over the last 7 days (aq stats --json --since 7d).
+  // Run on open, and with each load while open.
+  async loadCardStats(cx) {
+    const folder = this.queueFolder();
+    if (!folder || checking()) return;
+    const seq = ++this.cardSeq;
+    const r = await aq(folder, ["stats", "--json", "--since", CARDS_SINCE], { timeout: 60000 }).catch((e) => ({ code: -1, stderr: String(e) }));
+    if (seq !== this.cardSeq) return;
+    const days = r?.code === 0 ? parse(r.stdout)?.days : null;
+    this.cardStats = Array.isArray(days) ? { folder, days } : { folder, error: errText(r, "aq stats failed") };
+    cx.notify();
+  }
+
+  // The project disk_watch, the cards per day and the usage by role are read for: the one you're in, else any with a queue.
   queueFolder() {
     if (this.here && this.projects[this.here]?.queue) return this.here;
     return Object.keys(this.projects).find((f) => this.projects[f].queue) ?? null;
@@ -979,7 +1003,11 @@ export default class Queue extends View {
       return [head, ...(folded ? [] : list.map(row))];
     };
 
-    // Task graph (decision 155). A row is a strip of cells, one per column; a cell is two thin
+    // Cards per day (decision 193): a folded block above the usage by role; open, it reads
+// `aq stats --json --since 7d`: a stacked bar per day (created, dispatched, merged, failed or
+// dropped, in decision 149's colours) with a legend; a bar's tooltip has each part's count.
+// Read only.
+// Task graph (decision 155). A row is a strip of cells, one per column; a cell is two thin
     // lines' worth of divs: the top half is `lanes_in[c]` (a line from above), the bottom half
     // `lanes_out[c]` (a line below), and a horizontal bar at mid-height joins the node's column
     // to each column that merges in (a `lanes_in` lane ending at this node) or forks out (a
@@ -1108,6 +1136,48 @@ export default class Queue extends View {
           .children(["", ...this.machines].map(machineRow))));
     };
 
+    // Cards per day: a stacked bar per day, the tallest day's bar at full height.
+    const cardsBlock = () => {
+      const open = this.cardsOpen;
+      // Another project's answer is not shown while this one's is read.
+      const cs = this.cardStats?.folder === this.queueFolder() ? this.cardStats : null;
+      const days = cs?.days ?? [];
+      const BAR = 84;
+      const count = (day, k) => Math.max(0, Number(day[k]) || 0);
+      const total = (day) => CARD_PARTS.reduce((a, [k]) => a + count(day, k), 0);
+      const max = Math.max(1, ...days.map(total));
+      const bar = (day) => {
+        const date = String(day.date ?? ""), sum = total(day);
+        return v_flex().id(`cards-day-${date}`).flex_1().min_w(0).items_center().gap(2).rounded(5)
+          .hover((s) => s.bg(t.hover))
+          .tooltip([date, ...CARD_PARTS.map(([k, label]) => `${label}: ${count(day, k)}`), `Total: ${sum}`].join("\n"))
+          .child(div().text_size(10).text_color(t.muted).child(String(sum)))
+          .child(v_flex().w(22).h(BAR).justify_end()
+            // Top to bottom, so the first part is at the bottom; a part that isn't zero stays visible.
+            .children(CARD_PARTS.filter(([k]) => count(day, k) > 0).reverse()
+              .map(([k, , state]) => div().w(22).flex_none().h(Math.max(2, Math.round(count(day, k) / max * BAR))).bg(statusColor(state)[0]))))
+          .child(div().text_size(10).text_color(t.dim).child(date.slice(5)));
+      };
+      return v_flex().flex_none().px(10).py(6).gap(4).border_t(1).border_color(t.border)
+        .child(h_flex().id("cards-head").gap(6).items_center().cursor_pointer()
+          .on_click((_e, cx) => {
+            this.cardsOpen = !this.cardsOpen;
+            if (this.cardsOpen) cx.spawn(async (cx) => this.loadCardStats(cx));
+            cx.notify();
+          })
+          .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(11).flex_none().text_color(t.dim))
+          .child(div().flex_1().text_size(11.5).text_color(t.muted).child("Cards per day"))
+          .when(open && !showHere && Boolean(this.queueFolder()), (el) => el.child(div().flex_none().max_w(120).truncate().text_size(10.5).text_color(t.dim).child(this.name(this.queueFolder())))))
+        .when(open && Boolean(cs?.error), (el) => el.child(div().text_size(11).text_color(t.ansi1).whitespace_normal().child(cs.error)))
+        .when(open && !cs, (el) => el.child(div().text_size(11).text_color(t.dim).child("Loading…")))
+        .when(open && days.length > 0, (el) => el
+          .child(h_flex().gap(2).items_end().children(days.map(bar)))
+          .child(h_flex().flex_wrap().gap(8).items_center().justify_center()
+            .children(CARD_PARTS.map(([k, label, state]) => h_flex().id(`cards-legend-${k}`).gap(4).items_center()
+              .child(div().size(8).flex_none().rounded(2).bg(statusColor(state)[0]))
+              .child(div().text_size(10).text_color(t.dim).child(label))))));
+    };
+
     // Usage by role: a row per role (share of the queue's output tokens), its models under it.
     const roleBlock = () => {
       const ru = this.roleUsage, data = ru?.data, roles = data?.roles ?? [];
@@ -1190,7 +1260,7 @@ export default class Queue extends View {
         .when(this.view === "list" && !noQueue && !rows.length && !errorsShown.length && (shownFolders.length || !unstarted.length), (el) => el.child(div().px(8).py(6).text_size(12).text_color(t.dim)
           .child(shownFolders.length ? "No tasks" : "No pinned project has a queue")))
         .children(this.view === "graph" ? (noQueue ? [] : graphBlocks()) : GROUPS.flatMap(([k, label]) => section(k, label))))
-      .when(Boolean(this.queueFolder()), (el) => el.child(roleBlock()))
+      .when(Boolean(this.queueFolder()), (el) => el.child(cardsBlock()).child(roleBlock()))
       .child(footer());
   }
 }

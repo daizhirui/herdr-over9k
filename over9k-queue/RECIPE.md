@@ -31,6 +31,12 @@ a 10px radius. Colours are theme names.
 - **"此项目没有队列"** when the project you're in has no `.aq_config/00-queue.user.toml`.
 - **"这个队列还没启动过"** when it has that file and no `.aq_config/merged.json` yet
   (in All, one line per such project).
+- **Cards per day**, folded (with a chevron), above Usage by role: the last 7 days
+  as a stacked bar chart. One bar per day with its total above and its date (MM-DD)
+  below, split into Created (`muted`, as draft), Dispatched (`ansi3`, as proposed),
+  Merged (`ansi2`) and Failed or dropped (`ansi1`), with a legend below. Hovering a
+  bar shows each part's count in a tooltip. In All, the head names the project it
+  is for.
 - **Footer**, with a 1px `border` above: "aq run is running" / "is not
   running" (with Start), folding open to each machine's volumes (free space
   per path), the agent folders' sizes, "Start disk_watch" when it isn't running,
@@ -50,6 +56,8 @@ a 10px radius. Colours are theme names.
 - **What it shows** comes from `aq status --json` and `disk_watch check --json`.
   It reads them again when the notes vault's `tasks/`, `results/` or `review/`
   change (`watchFolder`), and every 30 seconds; disk space every minute.
+- **Cards per day** comes from `aq stats --json --since 7d`, read when the block
+  is opened and, while it is open, with every refresh of the panel.
 - **Groups:** proposed, proposed-drop and failed need you; verified impl tasks
   too when the project doesn't merge on its own (`auto_merge` off). Exp tasks
   end at verified, review tasks at reviewed.
