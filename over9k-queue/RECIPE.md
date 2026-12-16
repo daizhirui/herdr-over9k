@@ -31,7 +31,7 @@ a 10px radius. Colours are theme names.
 - **"此项目没有队列"** when the project you're in has no `.agent/queue.json`.
 - **Footer**, with a 1px `border` above: "aq run is running" / "is not
   running" (with Start), folding open to each machine's volumes (free space
-  per path), the agent folders' sizes, "Start diskwatch" when it isn't running,
+  per path), the agent folders' sizes, "Start disk_watch" when it isn't running,
   and Clean temp files.
 
 ## How it behaves
@@ -39,8 +39,9 @@ a 10px radius. Colours are theme names.
 - **The project you're in** is the focused terminal's folder (else the shown
   space's), as its git repo's main checkout. Spaces on other computers have none.
 - **A project has a queue** when it has `.agent/queue.json`. The panel runs
-  `<project>/.claude/bin/aq` with `AQ_PROJECT` set to the project.
-- **What it shows** comes from `aq status --json` and `diskwatch check --json`.
+  `aq` with `AQ_PROJECT` set to the project. `aq` and `disk_watch` are found on
+  the `PATH` of your shell (`$SHELL -c`), here and on other machines.
+- **What it shows** comes from `aq status --json` and `disk_watch check --json`.
   It reads them again when the notes vault's `tasks/`, `results/` or `review/`
   change (`watchFolder`), and every 30 seconds; disk space every minute.
 - **Groups:** proposed, proposed-drop and failed need you; verified impl tasks
@@ -50,12 +51,12 @@ a 10px radius. Colours are theme names.
   - proposed: Approve (`aq approve`), a reason box and Reject (`aq reject`).
   - proposed-drop: Drop (`aq approve`) or Keep the task (`aq reject`).
   - verified impl without auto-merge: Keep (`aq keep`).
-  - Footer: Start (`aq ensure`), Start diskwatch (`diskwatch ensure`).
+  - Footer: Start (`aq ensure`), Start disk_watch (`disk_watch ensure`).
 - **Files** open in Over9k's Preview in the shown space, else the system's viewer.
 - **Go to agent** selects the agent's space and tab, then its pane.
-- **Clean temp files:** the first click lists what `diskwatch clean --json`
+- **Clean temp files:** the first click lists what `disk_watch clean --json`
   would delete; the second deletes it (`clean --yes`).
-- **Worker machines** come from `hc machine ls`; their `diskwatch` runs there
+- **Worker machines** come from `hc machine ls`; their `disk_watch` runs there
   through `exec(…, { on })`.
 - **The All tab** covers the sidebar's pinned projects
   (`shared("projects.pinned")`) that have a queue, plus the one you're in.
@@ -69,12 +70,12 @@ a 10px radius. Colours are theme names.
 - **herdr:**
   - Reading: `focused`, `spaces`, `panes`, `layout`.
   - Files: `watchFolder`, `readTextFile`.
-  - `exec` runs `aq`, `diskwatch`, `git`, and `open` / `xdg-open`.
+  - `exec` runs `aq`, `disk_watch`, `git`, and `open` / `xdg-open`.
   - `hc machine ls` lists the worker machines.
   - `run` with `space.select`, `tab.select`, `pane.focus` and `agent.focus`.
   - Also `notify` and `shared`.
-- **Programs:** `sh` and `git`; the project's `.claude/bin/aq` and
-  `.claude/bin/diskwatch`.
+- **Programs:** `sh` and `git`; `aq` and `disk_watch` on the `PATH` of your shell
+  (aq's `install.sh` puts them in `~/.local/bin`).
 
 ## Watch out
 

@@ -104,7 +104,7 @@ Approve or Reject, Drop, Keep. The footer says whether `aq run` serves the
 project (with a Start button), and how much disk space each machine has left,
 with a two-click Clean for old temp files. Every change goes through `aq`
 itself; the panel never edits a task file. It needs a project set up for `aq`
-(`.agent/queue.json` and `.claude/bin/aq`).
+(`.agent/queue.json`), and `aq` and `disk_watch` on your shell's `PATH`.
 
 ### [Timeline](over9k-timeline): what happened, prompt by prompt
 
@@ -363,7 +363,7 @@ over9k/                   the layout: layouts/, mods/, keys.json (keys.macos.jso
   mods/over9k/            the sidebar (+ antigravity/)
   mods/over9k-tabs/       Herdr's tab bar, with To-do, Queue, Timeline, Extensions and Preview added
   mods/over9k-todos/      the To-do panel, todo.sh (the `todo` command), its hook
-  mods/over9k-queue/      the Queue panel (a face for `aq` and `diskwatch`)
+  mods/over9k-queue/      the Queue panel (a face for `aq` and `disk_watch`)
   mods/over9k-prompts/    the Timeline panel
   mods/over9k-extensions/ the Extensions panel, extensions.py (the only part that runs the agents' CLIs)
   mods/over9k-preview/    Simulator & Web Preview: iOS/Android or a web page, live (+ over9k-preview-screen/, its frames)

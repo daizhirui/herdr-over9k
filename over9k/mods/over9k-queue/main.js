@@ -2,9 +2,10 @@
 // the panel-body stack, id "queue"; over9k-tabs and over9k-pane have its button).
 // Design note: queue_panel.zh (2.1–2.4).
 // The panel is only a face for `aq`: every change of state is an `aq` command
-// (approve, reject, keep, ensure), run with the project's own
-// `<project>/.claude/bin/aq` and AQ_PROJECT set to it; it never writes a task
-// file. What it shows comes from `aq status --json` and `diskwatch check --json`
+// (approve, reject, keep, ensure), run with AQ_PROJECT set to the project; it never
+// writes a task file. `aq` and `disk_watch` are found on the PATH of the user's shell,
+// here and on other machines (decision 182). What it shows comes from
+// `aq status --json` and `disk_watch check --json`
 // (never from text meant for people), read again whenever the notes vault's
 // tasks/, results/ or review/ change (watchFolder), and every 30s.
 // Two tabs: the project you're in (its repo's main checkout, if it has
@@ -18,11 +19,11 @@
 // (turning auto_impl or auto_decide on takes a second click; off takes one) and an
 // auto_impl max-hours box, each an `aq set`, and a mark when auto_impl stopped itself.
 // Footer: whether `aq run` serves the project (Start: `aq ensure --start`); free space
-// per machine and volume (this one's `diskwatch check --json`, each worker
+// per machine and volume (this one's `disk_watch check --json`, each worker
 // machine's through `exec(…, { on })`, machines from `hc machine ls`); open, the
 // agent folders' sizes (`--usage`, runs du: read only while the footer is open);
-// `diskwatch run` per machine (Start: `diskwatch ensure`); and Clean temp files
-// (lists what `diskwatch clean` would delete, then a second click deletes it
+// `disk_watch run` per machine (Start: `disk_watch ensure`); and Clean temp files
+// (lists what `disk_watch clean` would delete, then a second click deletes it
 // with `--yes`).
 // To-review (decision 145): the tasks `aq status --json` marks `to_review` (auto-approved,
 // ended, not yet accepted or reverted), the one that ended first first. A row has Accept
@@ -66,8 +67,12 @@ import { theme, appHome, readTextFile, writeTextFile, watchFolder, run, notify, 
 import { exec, home, spaces, panes, focused, shared, fix } from "./paths.js";
 
 const CONFIG = ".agent/queue.json"; // a project with a queue has this
-const AQ = (folder) => `${folder}/.claude/bin/aq`;
-const DISKWATCH = (folder) => `${folder}/.claude/bin/diskwatch`;
+// `sh -c` script that runs `name` through the user's shell (exec and `hc exec`
+// start programs without one), so ~/.zshenv's PATH and CLAUDE_CODE_TMPDIR apply.
+// The args follow as separate argv entries ("$@"), never joined into the string.
+const viaShell = (name) => `exec "\${SHELL:-/bin/sh}" -c '${name} "$@"' ${name} "$@"`;
+const AQ = viaShell("aq");
+const DISK_WATCH = viaShell("disk_watch");
 const USAGE_TIMEOUT = 300000; // `--usage` runs du over the agent folders
 const PASSWORD_TIMEOUT = 60000; // the password box closes after this long with no input (decision 70)
 const ROLE_SINCE = "24h"; // the "Last 24 hours" switch of the usage by role
@@ -81,8 +86,8 @@ const CLIENT = `panel-${Math.random().toString(36).slice(2, 10)}${Date.now().toS
 const routes = new Map();
 const machineOf = (folder) => routes.get(folder)?.on ?? ""; // "" is this computer
 const aqAt = (route, folder, env, args, opts) => (route
-  ? exec("env", [`AQ_PROJECT=${route.path}`, ...env, AQ(route.path), ...args], { ...opts, on: route.on, cwd: route.path })
-  : exec("env", [`AQ_PROJECT=${folder}`, ...env, AQ(folder), ...args], { cwd: folder, ...opts }));
+  ? exec("env", [`AQ_PROJECT=${route.path}`, ...env, "sh", "-c", AQ, "sh", ...args], { ...opts, on: route.on, cwd: route.path })
+  : exec("env", [`AQ_PROJECT=${folder}`, ...env, "sh", "-c", AQ, "sh", ...args], { cwd: folder, ...opts }));
 // `aq <args>` for a project, with AQ_PROJECT naming it (exec has no env option),
 // on the computer of its daemon.
 const aq = (folder, args, opts = {}) => aqAt(routes.get(folder), folder, [], args, opts);
@@ -97,15 +102,11 @@ function localNotesPath(path, remote, local) {
   const from = remote.replace(/\/+$/, "");
   return path === from || path.startsWith(`${from}/`) ? local + path.slice(from.length) : path;
 }
-// A worker machine runs diskwatch through that user's shell (`hc exec` starts
-// programs without one), so ~/.zshenv's PATH and CLAUDE_CODE_TMPDIR apply. The
-// args follow as separate argv entries ("$@"), never joined into the string.
-const REMOTE_DISKWATCH = 'exec "${SHELL:-/bin/sh}" -c \'diskwatch "$@"\' diskwatch "$@"';
-// `diskwatch <args>`: this computer's through the project's .claude/bin, a
-// worker machine's through its user's shell (on: that machine).
-const diskwatch = (folder, machine, args, opts = {}) => (machine
-  ? exec("sh", ["-c", REMOTE_DISKWATCH, "sh", ...args], { on: machine, ...opts })
-  : exec("env", [`AQ_PROJECT=${folder}`, DISKWATCH(folder), ...args], { cwd: folder, ...opts }));
+// `disk_watch <args>`: this computer's with AQ_PROJECT naming the project, or a
+// worker machine's (on: that machine).
+const diskWatch = (folder, machine, args, opts = {}) => (machine
+  ? exec("sh", ["-c", DISK_WATCH, "sh", ...args], { on: machine, ...opts })
+  : exec("env", [`AQ_PROJECT=${folder}`, "sh", "-c", DISK_WATCH, "sh", ...args], { cwd: folder, ...opts }));
 
 const parse = (text) => { try { return JSON.parse(text); } catch { return null; } };
 const errText = (r, fallback) => ((r?.stderr ?? "").trim() || (r?.stdout ?? "").trim() || fallback);
@@ -206,7 +207,7 @@ export default class Queue extends View {
     this.errors = {}; // "folder|id" -> a failed command's error output
     this.busy = new Set(); // "folder|id" while its command runs
     this.reason = InputState.new({ placeholder: "Reason (optional)" });
-    this.disk = {}; // machine ("" for this one) -> diskwatch check --json, or { error }
+    this.disk = {}; // machine ("" for this one) -> disk_watch check --json, or { error }
     this.machines = []; // worker machines (hc machine ls)
     this.footerOpen = false;
     this.roleOpen = false; // the usage-by-role block is open
@@ -432,10 +433,10 @@ export default class Queue extends View {
     const timeout = usage ? USAGE_TIMEOUT : 30000;
     await Promise.all(["", ...this.machines].map(async (m) => {
       // check exits 1 (warn) or 2 (critical) with its JSON all the same.
-      const r = await diskwatch(folder, m || null, args, { timeout }).catch((e) => ({ code: -1, stderr: String(e) }));
+      const r = await diskWatch(folder, m || null, args, { timeout }).catch((e) => ({ code: -1, stderr: String(e) }));
       const data = parse(r?.stdout ?? "");
       const keepUsage = !usage ? this.disk[m]?.usage : undefined;
-      this.disk[m] = data ? { ...data, ...(keepUsage ? { usage: keepUsage } : {}) } : { error: errText(r, "diskwatch check failed") };
+      this.disk[m] = data ? { ...data, ...(keepUsage ? { usage: keepUsage } : {}) } : { error: errText(r, "disk_watch check failed") };
     }));
     cx.notify();
   }
@@ -454,7 +455,7 @@ export default class Queue extends View {
     cx.notify();
   }
 
-  // The project whose .claude/bin runs diskwatch: the one you're in, else any with a queue.
+  // The project disk_watch and the usage by role are read for: the one you're in, else any with a queue.
   queueFolder() {
     if (this.here && this.projects[this.here]?.queue) return this.here;
     return Object.keys(this.projects).find((f) => this.projects[f].queue) ?? null;
@@ -746,11 +747,11 @@ export default class Queue extends View {
     });
   }
 
-  startDiskwatch(m, cx) {
+  startDiskWatch(m, cx) {
     const folder = this.queueFolder();
     cx.spawn(async (cx) => {
-      const r = await diskwatch(folder, m || null, ["ensure"]).catch((e) => ({ code: -1, stderr: String(e) }));
-      this.footerMsg = r?.code === 0 ? null : errText(r, "diskwatch ensure failed");
+      const r = await diskWatch(folder, m || null, ["ensure"]).catch((e) => ({ code: -1, stderr: String(e) }));
+      this.footerMsg = r?.code === 0 ? null : errText(r, "disk_watch ensure failed");
       await this.loadDisk(cx, false);
     });
   }
@@ -761,14 +762,14 @@ export default class Queue extends View {
     const folder = this.queueFolder(), c = this.clean[m];
     cx.spawn(async (cx) => {
       if (!c?.armed) {
-        const r = await diskwatch(folder, m || null, ["clean", "--json"], { timeout: USAGE_TIMEOUT }).catch((e) => ({ code: -1, stderr: String(e) }));
+        const r = await diskWatch(folder, m || null, ["clean", "--json"], { timeout: USAGE_TIMEOUT }).catch((e) => ({ code: -1, stderr: String(e) }));
         const list = r?.code === 0 ? parse(r.stdout) : null;
-        if (!list) this.footerMsg = errText(r, "diskwatch clean --json failed");
+        if (!list) this.footerMsg = errText(r, "disk_watch clean --json failed");
         else this.clean[m] = { list, armed: list.length > 0 };
       } else {
-        const r = await diskwatch(folder, m || null, ["clean", "--yes"], { timeout: USAGE_TIMEOUT }).catch((e) => ({ code: -1, stderr: String(e) }));
+        const r = await diskWatch(folder, m || null, ["clean", "--yes"], { timeout: USAGE_TIMEOUT }).catch((e) => ({ code: -1, stderr: String(e) }));
         delete this.clean[m];
-        if (r?.code !== 0) this.footerMsg = errText(r, "diskwatch clean failed");
+        if (r?.code !== 0) this.footerMsg = errText(r, "disk_watch clean failed");
         else notify({ title: "Temp files cleaned", body: (r.stdout ?? "").trim().split("\n").pop() ?? "", level: "info" });
         await this.loadDisk(cx, this.footerOpen);
       }
@@ -1071,8 +1072,8 @@ export default class Queue extends View {
         return v_flex().gap(2).pt(4)
           .child(h_flex().gap(6).items_center()
             .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.foreground).child(m || "This computer"))
-            .when(d.running === false, (el) => el.child(button(`dw-start-${m}`, "Start diskwatch", (cx) => this.startDiskwatch(m, cx))))
-            .when(d.running === true, (el) => el.child(div().text_size(10.5).text_color(t.dim).child("diskwatch running")))
+            .when(d.running === false, (el) => el.child(button(`dw-start-${m}`, "Start disk_watch", (cx) => this.startDiskWatch(m, cx))))
+            .when(d.running === true, (el) => el.child(div().text_size(10.5).text_color(t.dim).child("disk_watch running")))
             .child(button(`clean-${m}`, c?.armed ? `Delete ${c.list.length} (${fmtSize(c.list.reduce((a, x) => a + x.bytes, 0))})` : "Clean temp files", (cx) => this.cleanTemp(m, cx), c?.armed ? t.ansi1 : null)))
           .when(Boolean(d.error), (el) => el.child(div().text_size(11).text_color(t.ansi1).whitespace_normal().child(d.error)))
           .children((d.volumes ?? []).map((v, i) => h_flex().id(`vol-${m}-${i}`).gap(6).text_size(11)
