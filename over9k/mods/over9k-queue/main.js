@@ -20,6 +20,8 @@
 // Jammed (decision 194): while `jam` of a shown project's `aq status --json` is not null, a banner
 // above the tabs says for how many minutes, with a line per root: the task, its state, how many
 // tasks it holds up, and how to release it.
+// Versions (decision 196): while `cli` of a shown project's `aq status --json` is not CLI, a banner
+// above the tabs says which side is out of date (no `cli`: aq is). The buttons stay usable.
 // Header: for the project you're in, auto_impl, auto_decide and auto_merge switches
 // (turning auto_impl or auto_decide on takes a second click; off takes one) and an
 // auto_impl max-hours box, each an `aq queue set`, and a mark when auto_impl stopped itself.
@@ -79,6 +81,7 @@ const MERGED = ".aq_config/merged.json"; // the merged config, written by aq onc
 const viaShell = (name) => `exec "\${SHELL:-/bin/sh}" -c '${name} "$@"' ${name} "$@"`;
 const AQ = viaShell("aq");
 const DISK_WATCH = viaShell("disk_watch");
+const CLI = 2; // the version of aq's commands this panel is written for (`cli` of `aq status --json`, decision 196)
 const USAGE_TIMEOUT = 300000; // `--usage` runs du over the agent folders
 const PASSWORD_TIMEOUT = 60000; // the password box closes after this long with no input (decision 70)
 const ROLE_SINCE = "24h"; // the "Last 24 hours" switch of the usage by role
@@ -1229,6 +1232,19 @@ export default class Queue extends View {
       }));
     const jammed = shownFolders.filter((f) => this.projects[f]?.data?.jam);
 
+    // Decision 196: a block per shown project whose aq has another `cli` than this panel; none counts as older.
+    const cliBanner = (folders) => v_flex().id("cli-banner").flex_none().max_h(180).overflow_y_scrollbar().px(8).pt(8).gap(6)
+      .children(folders.map((f) => {
+        const cli = this.projects[f].data.cli;
+        const versions = `(cli ${cli ?? "none"}, panel ${CLI})`;
+        return div().id(`cli-${f}`).px(10).py(7).rounded(8).bg(t.ansi1 + "1f").border_1().border_color(t.ansi1)
+          .text_size(11.5).line_height("16px").font_semibold().text_color(t.ansi1).whitespace_normal()
+          .child(`⚠ ${this.mode === "all" ? `${this.name(f)}: ` : ""}${cli > CLI
+            ? `Panel is out of date for aq ${versions}: restart Herdr; if this stays, update herdr-over9k`
+            : `aq is out of date for this panel ${versions}: update aq`}`);
+      }));
+    const mismatched = shownFolders.filter((f) => this.projects[f]?.data && this.projects[f].data.cli !== CLI);
+
     const noQueue = showHere && hereP && !hereP.queue;
     const unstarted = (showHere ? [this.here] : Object.keys(this.projects)).filter((f) => this.projects[f]?.unstarted);
     const counts = GROUPS.filter(([k]) => k !== "done" && groups[k].length).map(([k, label]) => `${groups[k].length} ${label.toLowerCase()}`);
@@ -1264,6 +1280,7 @@ export default class Queue extends View {
           .child(button("auto-decide-cancel", "Cancel", () => { this.autoDecideArmed = false; }))))
         .when(Boolean(this.headerMsg), (el) => el.child(div().mx(14).mb(8).px(8).py(5).rounded(6).bg(t.ansi1 + "1f").text_size(11.5)
           .line_height("16px").text_color(t.ansi1).whitespace_normal().child(this.headerMsg))))
+      .when(mismatched.length > 0, (el) => el.child(cliBanner(mismatched)))
       .when(jammed.length > 0, (el) => el.child(jamBanner(jammed)))
       .child(h_flex().flex_wrap().min_h(30).gap(2).px(8).pt(5).items_center().text_size(11.5)
         .when(Boolean(this.here), (el) => el.child(tab("here", this.name(this.here), showHere, () => this.setMode("here"))))
