@@ -9,8 +9,10 @@
 // (never from text meant for people), read again whenever the notes vault's
 // tasks/, results/ or review/ change (watchFolder), and every 30s.
 // Two tabs: the project you're in (its repo's main checkout, if it has
-// `.agent/queue.json`), and All (the sidebar's pinned projects that have one,
-// and the one you're in; each row names its project).
+// `.aq_config/00-queue.user.toml`), and All (the sidebar's pinned projects that have one,
+// and the one you're in; each row names its project). The config's values are read
+// from `.aq_config/merged.json`, which aq writes (decision 189); while a project has
+// no merged.json, the panel says its queue has not been started and runs no aq for it.
 // Groups: Needs you, Blocked (with its reason), 待审(自动批准) (to-review), 方案审核 (set review), In progress, Drafts, Done (folded). A row: id, title, role
 // and state, failures; a click opens it: the plan delta, the task's files (in
 // Preview), the agent working on it or its FAIL-<id> tab, and the buttons its
@@ -42,7 +44,7 @@
 // process's own token file (`--token-file`), which the panel never reads: later
 // commands run with AQ_ADMIN_TOKEN_FILE=<path>. Neither is ever an argument.
 // The grant lasts 30 minutes; the next click after that asks again.
-// A daemon on another computer (decision 180): a project whose queue.json has
+// A daemon on another computer (decision 180): a project whose merged.json has
 // `daemon_herdr` naming a machine of `hc machine ls`, and `daemon_path`, runs every
 // `aq` there, in daemon_path. Its grant is that machine's: the password file (copied
 // with `hc file write --on`, from stdin) and the token file are in a private temp
@@ -66,7 +68,8 @@ import { theme, appHome, readTextFile, writeTextFile, watchFolder, run, notify, 
 // Folders in one form on Windows (paths.js; over9k's, copied).
 import { exec, home, spaces, panes, focused, shared, fix } from "./paths.js";
 
-const CONFIG = ".agent/queue.json"; // a project with a queue has this
+const CONFIG = ".aq_config/00-queue.user.toml"; // a project with a queue has this; never parsed here
+const MERGED = ".aq_config/merged.json"; // the merged config, written by aq once the queue has started
 // `sh -c` script that runs `name` through the user's shell (exec and `hc exec`
 // start programs without one), so ~/.zshenv's PATH and CLAUDE_CODE_TMPDIR apply.
 // The args follow as separate argv entries ("$@"), never joined into the string.
@@ -196,7 +199,7 @@ export default class Queue extends View {
     try { this.mode = localStorage.getItem("queue.mode") === "all" ? "all" : "here"; } catch { this.mode = "here"; }
     this.here = null; // the project you're in (a main checkout), or null
     this.hereFrom = null;
-    this.projects = {}; // folder -> { queue: bool, data: aq status --json, error }
+    this.projects = {}; // folder -> { queue: bool, unstarted: bool (no MERGED yet), data: aq status --json, error }
     try { this.view = localStorage.getItem("queue.view") === "graph" ? "graph" : "list"; } catch { this.view = "list"; }
     try { this.graphAll = localStorage.getItem("queue.graphAll") === "1"; } catch { this.graphAll = false; }
     this.graphs = {}; // folder -> { all, data: aq graph --json } or { all, error }
@@ -316,11 +319,14 @@ export default class Queue extends View {
   async load(cx) {
     const next = {};
     const folders = this.folders();
-    const texts = await Promise.all(folders.map((folder) => readTextFile(`${folder}/${CONFIG}`).catch(() => null)));
+    const read = (path) => readTextFile(path).catch(() => null);
+    const found = await Promise.all(folders.map(async (folder) => (await read(`${folder}/${CONFIG}`)) != null));
+    const texts = await Promise.all(folders.map((folder, i) => (found[i] ? read(`${folder}/${MERGED}`) : null)));
     const configs = texts.map((text) => (text == null ? null : parse(text)));
     if (configs.some((c) => c?.daemon_herdr)) await this.loadHerdrMachines();
     await Promise.all(folders.map(async (folder, i) => {
-      if (texts[i] == null) { routes.delete(folder); next[folder] = { queue: false }; return; }
+      // With no merged.json the daemon's computer is not known either: no aq is run.
+      if (texts[i] == null) { routes.delete(folder); next[folder] = { queue: false, unstarted: found[i] }; return; }
       try { await this.setRoute(folder, configs[i]); } catch (e) { next[folder] = { queue: true, error: String(e?.message ?? e) }; return; }
       const r = await aq(folder, ["status", "--json"]).catch((e) => ({ code: -1, stderr: String(e) }));
       const data = r?.code === 0 ? parse(r.stdout) : null;
@@ -1135,6 +1141,7 @@ export default class Queue extends View {
     };
 
     const noQueue = showHere && hereP && !hereP.queue;
+    const unstarted = (showHere ? [this.here] : Object.keys(this.projects)).filter((f) => this.projects[f]?.unstarted);
     const counts = GROUPS.filter(([k]) => k !== "done" && groups[k].length).map(([k, label]) => `${groups[k].length} ${label.toLowerCase()}`);
     return v_flex().size_full().min_h(0).rounded(10).overflow_hidden().bg(t.background).border_1().border_color(t.border).text_color(t.foreground).text_size(13)
       .child(v_flex().flex_none().border_b(1).border_color(t.border)
@@ -1176,10 +1183,11 @@ export default class Queue extends View {
         .child(tab("view-graph", "Graph", this.view === "graph", (cx) => this.setView("graph", cx)))
         .when(this.view === "graph", (el) => el.child(div().id("graph-all").tooltip("Also the tasks that ended more than 24 hours ago and the archived ones (aq graph --all)").child(tab("graph-all-sw", "All tasks", this.graphAll, (cx) => this.setGraphAll(!this.graphAll, cx))))))
       .child(v_flex().id("queue-scroll").flex_1().min_h(0).overflow_y_scrollbar().px(8).pb(8)
-        .when(noQueue, (el) => el.child(div().px(8).py(6).text_size(12).text_color(t.dim).child(`此项目没有队列(no ${CONFIG} in ${this.name(this.here)})`)))
+        .when(noQueue && !hereP.unstarted, (el) => el.child(div().px(8).py(6).text_size(12).text_color(t.dim).child(`此项目没有队列(no ${CONFIG} in ${this.name(this.here)})`)))
+        .children(unstarted.map((f) => div().px(8).py(6).text_size(12).text_color(t.dim).whitespace_normal().child(`这个队列还没启动过(no ${MERGED} in ${this.name(f)})`)))
         .children(errorsShown.map((f) => div().mx(8).my(4).px(8).py(5).rounded(6).bg(t.ansi1 + "1f").text_size(11.5).text_color(t.ansi1).whitespace_normal()
           .child(`${this.name(f)}: ${this.projects[f].error}`)))
-        .when(this.view === "list" && !noQueue && !rows.length && !errorsShown.length, (el) => el.child(div().px(8).py(6).text_size(12).text_color(t.dim)
+        .when(this.view === "list" && !noQueue && !rows.length && !errorsShown.length && (shownFolders.length || !unstarted.length), (el) => el.child(div().px(8).py(6).text_size(12).text_color(t.dim)
           .child(shownFolders.length ? "No tasks" : "No pinned project has a queue")))
         .children(this.view === "graph" ? (noQueue ? [] : graphBlocks()) : GROUPS.flatMap(([k, label]) => section(k, label))))
       .when(Boolean(this.queueFolder()), (el) => el.child(roleBlock()))

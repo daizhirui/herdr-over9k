@@ -28,7 +28,9 @@ a 10px radius. Colours are theme names.
   (Card, Result, Review, Finding check, Acceptance, Analysis), "Go to <agent>"
   or "Go to FAIL-<id>", and the buttons its state allows. A failed command's
   error output shows under the row on an `ansi1` tint.
-- **"此项目没有队列"** when the project you're in has no `.agent/queue.json`.
+- **"此项目没有队列"** when the project you're in has no `.aq_config/00-queue.user.toml`.
+- **"这个队列还没启动过"** when it has that file and no `.aq_config/merged.json` yet
+  (in All, one line per such project).
 - **Footer**, with a 1px `border` above: "aq run is running" / "is not
   running" (with Start), folding open to each machine's volumes (free space
   per path), the agent folders' sizes, "Start disk_watch" when it isn't running,
@@ -38,9 +40,13 @@ a 10px radius. Colours are theme names.
 
 - **The project you're in** is the focused terminal's folder (else the shown
   space's), as its git repo's main checkout. Spaces on other computers have none.
-- **A project has a queue** when it has `.agent/queue.json`. The panel runs
-  `aq` with `AQ_PROJECT` set to the project. `aq` and `disk_watch` are found on
+- **A project has a queue** when it has `.aq_config/00-queue.user.toml`. The panel
+  runs `aq` with `AQ_PROJECT` set to the project. `aq` and `disk_watch` are found on
   the `PATH` of your shell (`$SHELL -c`), here and on other machines.
+- **Config values** (`daemon_herdr` and `daemon_path`, the machine and folder to run
+  `aq` in; `vault` and `notes`) are read from `.aq_config/merged.json`, the merged
+  config that aq's daemon writes. The panel doesn't parse the TOML files. Until
+  `merged.json` is there, the queue has not been started and no `aq` is run for it.
 - **What it shows** comes from `aq status --json` and `disk_watch check --json`.
   It reads them again when the notes vault's `tasks/`, `results/` or `review/`
   change (`watchFolder`), and every 30 seconds; disk space every minute.
@@ -79,7 +85,7 @@ a 10px radius. Colours are theme names.
 
 ## Watch out
 
-- The queue itself lives in the project (`aq`, `.agent/queue.json`); this mod
+- The queue itself lives in the project (`aq`, `.aq_config/`); this mod
   only shows it and runs `aq` commands. Without `aq` set up, it says so.
 - The project is the git repo's main checkout, so worktrees share one queue.
 - `--usage` runs `du` over the agent folders, so sizes are read only while the
@@ -90,7 +96,8 @@ a 10px radius. Colours are theme names.
 ## Done when
 
 - The panel docks on the right and shows the queue of the project you're in.
-- A project without `.agent/queue.json` shows "此项目没有队列".
+- A project without `.aq_config/00-queue.user.toml` shows "此项目没有队列"; one with
+  it and no `.aq_config/merged.json` shows "这个队列还没启动过".
 - A proposed task shows in Needs you; Approve moves it on (as `aq status` shows).
 - A command that fails shows its error under the row.
 - The footer shows each machine's free space, and Start runs `aq ensure`.
