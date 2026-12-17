@@ -25,6 +25,11 @@
 // Header: for the project you're in, auto_impl, auto_decide and auto_merge switches
 // (turning auto_impl or auto_decide on takes a second click; off takes one) and an
 // auto_impl max-hours box, each an `aq queue set`, and a mark when auto_impl stopped itself.
+// Messages for design (decision 213): under the header's switches, for the project you're in, the
+// count of each kind of waiting message (`messages.waiting` of `aq status --json`; a click on a kind
+// shows its texts), then Send (`aq inbox --send`), Dismiss (`aq inbox --dismiss`) and the auto_messages
+// switch (`aq queue set auto_messages on|off`), one click each. With none waiting it shows 0 and Send
+// and Dismiss are off; with an aq whose status has no `messages`, none of this shows.
 // Footer: whether `aq queue run` serves the project (Start: `aq queue ensure --start`); free space
 // per machine and volume (this one's `disk_watch check --json`, each worker
 // machine's through `exec(…, { on })`, machines from `hc machine ls`); open, the
@@ -40,8 +45,8 @@
 // has an All checkbox and `Accept selected (N)` (off at 0), which runs one
 // `aq task accept <id>...` per project with every ticked task. After a refresh a task no longer in
 // To review is un-ticked.
-// User-only buttons (approve, reject, keep, drop, accept, revert, the auto_impl / auto_decide / auto_merge / max-hours
-// switches, Start) need an admin grant (decisions 66–72): with none that is still
+// User-only buttons (approve, reject, keep, drop, accept, revert, the auto_impl / auto_decide / auto_merge / max-hours /
+// auto_messages switches, Send, Dismiss, Start) need an admin grant (decisions 66–72): with none that is still
 // valid, the panel first asks for the aq password in a box under the header (shown
 // as dots; closed after 60s with no input, and the command is not run). The password
 // goes to `aq admin --issue-token --password-file <file>` through a 0600 file in a
@@ -167,6 +172,25 @@ function groupOf(task, project, tasks = []) {
 }
 // Decision 146: a task of a task set shows as <set_id>-<task_id>; commands still take the task id.
 const shownId = (task) => (task.set_id ? `${task.set_id}-${task.id}` : task.id);
+// Decision 213: the messages that wait for the user to send them to design, by kind in the order aq gives
+// them: { count, kinds: [[kind, messages]] }. null: this aq's status has no `messages`.
+function messagesOf(data) {
+  const waiting = data?.messages?.waiting;
+  if (!Array.isArray(waiting)) return null;
+  const kinds = new Map();
+  for (const m of waiting) {
+    const kind = String(m?.kind ?? "?");
+    if (!kinds.has(kind)) kinds.set(kind, []);
+    kinds.get(kind).push(m);
+  }
+  return { count: waiting.length, kinds: [...kinds] };
+}
+// The aq command of Send, Dismiss, or the auto_messages switch (`on`: whether it is on now).
+function messageArgs(action, on) {
+  if (action === "send") return ["inbox", "--send"];
+  if (action === "dismiss") return ["inbox", "--dismiss"];
+  return ["queue", "set", "auto_messages", on ? "off" : "on"];
+}
 // Decision 167: the machine a row names, only when the project has several (`project.machines`, from
 // `aq status --json`, empty with one machine). A task that has not started (draft, proposed, approved)
 // shows the machine its card pins, with a 📌; any other shows where it ran (`run_machine`, empty: this
@@ -249,6 +273,7 @@ export default class Queue extends View {
     this.autoImplArmed = false; // the first click on auto_impl off -> on; the second switches
     this.autoDecideArmed = false; // the same for auto_decide
     this.headerMsg = null; // a header switch's error output, under the header
+    this.openKinds = new Set(); // `${folder}|${kind}`: the kinds of waiting message whose texts show
     this.grants = new Map(); // machine ("" for this one) -> { file, expires, folder, route }: this process's token file there (aq's grants are not per project)
     this.remoteDirs = new Map(); // private temp folders on other machines: dir -> { on, deleteAt }
     this.herdrMachines = null; // every name `hc machine ls` lists (this computer is not one), once read
@@ -739,7 +764,7 @@ export default class Queue extends View {
     cx.notify();
   }
 
-  // `aq queue set <key> <value>` from the header; the error output shows under the
+  // `aq queue set <key> <value>`, `aq inbox --send` or `--dismiss` from the header; the error output shows under the
   // header. The project is read again at once, not at the next 30s.
   setOption(folder, args, cx) {
     this.guard(folder, (cx) => this.runOption(folder, args, cx), cx);
@@ -751,7 +776,7 @@ export default class Queue extends View {
     const tokenFile = this.grantOf(folder).file;
     cx.spawn(async (cx) => {
       const r = await aqUser(folder, tokenFile, args, { timeout: 60000 }).catch((e) => ({ code: -1, stderr: String(e) }));
-      if (r?.code !== 0) this.headerMsg = errText(r, "aq queue set failed");
+      if (r?.code !== 0) this.headerMsg = errText(r, `aq ${args.slice(0, 2).join(" ")} failed`);
       await this.load(cx);
     });
     cx.notify();
@@ -1257,6 +1282,32 @@ export default class Queue extends View {
       }));
     const mismatched = shownFolders.filter((f) => this.projects[f]?.data && this.projects[f].data.cli !== CLI);
 
+    // Decision 213: the waiting messages for design, under the header's switches.
+    const messagesBlock = (folder, msgs, on) => {
+      const isOpen = (kind) => this.openKinds.has(`${folder}|${kind}`);
+      const act = (action, label, color) => (msgs.count > 0
+        ? button(`messages-${action}`, label, (cx) => this.setOption(folder, messageArgs(action), cx), color)
+        : div().id(`messages-${action}`).h(22).px(8).flex_none().flex().items_center().rounded(5).border_1().border_color(t.border).text_size(11.5).text_color(t.dim).child(label));
+      const opened = msgs.kinds.filter(([kind]) => isOpen(kind));
+      return v_flex().px(14).pb(8).gap(6)
+        .child(h_flex().flex_wrap().gap(2).items_center().text_size(11.5)
+          .child(div().pr(4).text_size(10.5).text_color(t.dim).child(`messages for design ${msgs.count}`))
+          .children(msgs.kinds.map(([kind, list]) => tab(`messages-kind-${kind}`, `${kind} ${list.length}`, isOpen(kind), () => {
+            const key = `${folder}|${kind}`;
+            if (!this.openKinds.delete(key)) this.openKinds.add(key);
+          }))))
+        .when(opened.length > 0, (el) => el.child(v_flex().id("messages-texts").max_h(160).overflow_y_scrollbar().px(8).py(6).gap(6).rounded(6).bg(t.raised)
+          .text_size(11.5).line_height("16px")
+          .children(opened.flatMap(([kind, list]) => list.map((m, i) => v_flex().id(`messages-text-${kind}-${m?.id ?? i}`).gap(1)
+            .child(div().text_size(10.5).text_color(t.dim).child([kind, m?.time].filter(Boolean).join(" · ")))
+            .child(div().text_color(t.foreground).whitespace_normal().child(String(m?.text ?? ""))))))))
+        .child(h_flex().flex_wrap().gap(6).items_center()
+          .child(act("send", "Send", t.accent))
+          .child(act("dismiss", "Dismiss"))
+          .child(button("auto-messages-toggle", `auto_messages: ${on ? "on" : "off"}`, (cx) => this.setOption(folder, messageArgs("auto", on), cx))));
+    };
+    const msgs = headP ? messagesOf(hereP.data) : null;
+
     const noQueue = showHere && hereP && !hereP.queue;
     const unstarted = (showHere ? [this.here] : Object.keys(this.projects)).filter((f) => this.projects[f]?.unstarted);
     const counts = GROUPS.filter(([k]) => k !== "done" && groups[k].length).map(([k, label]) => `${groups[k].length} ${label.toLowerCase()}`);
@@ -1278,6 +1329,7 @@ export default class Queue extends View {
           .child(h_flex().gap(4).items_center().text_size(10.5).text_color(t.dim).child("max hours")
             .child(Input.new(this.maxHoursInput).w(48).h(22).px(6).rounded(5).bg(t.raised).text_size(11.5).text_color(t.foreground)))
           .when(stopped != null, (el) => el.child(div().id("auto-impl-stopped").tooltip(stoppedWhy).child(badge("⚠ stopped", t.ansi3))))))
+        .when(Boolean(msgs), (el) => el.child(messagesBlock(this.here, msgs, Boolean(headP.auto_messages))))
         .when(Boolean(this.ask), (el) => el.child(v_flex().gap(4).mx(14).mb(8).px(8).py(6).rounded(6).bg(t.accent + "1f")
           .child(h_flex().gap(6).items_center()
             .child(div().flex_none().text_size(11.5).text_color(t.accent).child(`aq password · ${this.name(this.ask.folder)}`))

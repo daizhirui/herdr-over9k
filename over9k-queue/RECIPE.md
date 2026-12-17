@@ -16,6 +16,13 @@ a 10px radius. Colours are theme names.
   - On the right: the lowest free space over every machine and volume
     (`ansi2` ok, `ansi3` warn, `ansi1` critical), and the project's mode
     (`unattended` in `ansi3`).
+- **Messages for design**, in the header under its switches, for the project you're
+  in: "messages for design N" (10.5px, `dim`), then one chip per kind of waiting
+  message with its count (`blocked 2`). A click on a chip shows that kind's texts,
+  each with its time, on `raised` (scrolling past 160px); another click hides them.
+  Below: **Send** (`accent`), **Dismiss** and the switch `auto_messages: on|off`.
+  With no message waiting it shows 0, and Send and Dismiss are `dim` and do nothing.
+  With an `aq` whose status has no `messages`, none of this shows.
 - **Tabs**, 20px, 11.5px, the picked one on `raised`: the project you're in
   (by name), then **All**.
 - **Groups**: Needs you, In progress, Drafts, and Done (folded, with a chevron
@@ -65,6 +72,10 @@ a 10px radius. Colours are theme names.
   - proposed: Approve (`aq task approve`), a reason box and Reject (`aq task reject`).
   - proposed-drop: Drop (`aq task approve`) or Keep the task (`aq task reject`).
   - verified impl without auto-merge: Keep (`aq task keep`).
+  - Messages for design: Send (`aq inbox --send`), Dismiss (`aq inbox --dismiss`) and
+    the switch (`aq queue set auto_messages on|off`), one click each. They are yours
+    alone, so they ask for the aq password as the other such buttons do; a command
+    that fails shows its error under the header.
   - Footer: Start (`aq queue ensure`), Start disk_watch (`disk_watch ensure`).
 - **Files** open in Over9k's Preview in the shown space, else the system's viewer.
 - **Go to agent** selects the agent's space and tab, then its pane.
