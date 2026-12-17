@@ -33,8 +33,15 @@ a 10px radius. Colours are theme names.
   the project, and in All the project's name.
 - **An opened row**, on `raised`: the plan delta, links to the task's files
   (Card, Result, Review, Finding check, Acceptance, Analysis), "Go to <agent>"
-  or "Go to FAIL-<id>", and the buttons its state allows. A failed command's
-  error output shows under the row on an `ansi1` tint.
+  or "Go to FAIL-<id>", why the task is in its state (`ansi3`, when aq gives a
+  reason: a proposed drop, a failure, a rejection, ...), and the buttons its state
+  allows. A failed command's error output shows under the row on an `ansi1` tint.
+  A blocked task shows its reason under its row, opened or not. The task opened in
+  the Graph shows the same.
+- **Search**, above the Graph: a 22px field on `raised`, with `2/5` (the match the
+  view is at, of how many) at its right. The rows that match are tinted `accent`,
+  the one the view is at more strongly. With no match a line says so, and while
+  "All tasks" is off it names that switch.
 - **"此项目没有队列"** when the project you're in has no `.aq_config/00-queue.user.toml`.
 - **"这个队列还没启动过"** when it has that file and no `.aq_config/merged.json` yet
   (in All, one line per such project).
@@ -57,12 +64,20 @@ a 10px radius. Colours are theme names.
   runs `aq` with `AQ_PROJECT` set to the project. `aq` and `disk_watch` are found on
   the `PATH` of your shell (`$SHELL -c`), here and on other machines.
 - **Config values** (`daemon_machine`, whose entry in `machines` has `herdr` and
-  `repo`, the machine and folder to run `aq` in; `vault` and `notes`) are read from `.aq_config/merged.json`, the merged
+  `repo`, the machine and folder to run `aq` in; `aq_notes`, the full path of aq's notes
+  folder, where `~` is this computer's home, or `vault` and `notes` in a config that has
+  no `aq_notes`) are read from `.aq_config/merged.json`, the merged
   config that aq's daemon writes. The panel doesn't parse the TOML files. Until
   `merged.json` is there, the queue has not been started and no `aq` is run for it.
 - **What it shows** comes from `aq status --json` and `disk_watch check --json`.
   It reads them again when the notes vault's `tasks/`, `results/` or `review/`
   change (`watchFolder`), and every 30 seconds; disk space every minute.
+- **Why a task is in its state** is `reason` of the task in `aq status --json`; with an
+  `aq` whose status has no `reason`, a blocked task shows its `blocked_reason`.
+- **Search** looks in the graph that is shown: a text matches a task's id (`t238`, `238`),
+  its task set (`ts144`) or a part of its title, without upper and lower case. Typing moves
+  the view to the first match, Enter to the next and after the last to the first again; an
+  empty field takes the marks away. A refresh keeps the text.
 - **Cards per day** comes from `aq report stats --json --since 7d`, read when the block
   is opened and, while it is open, with every refresh of the panel.
 - **Groups:** proposed, proposed-drop and failed need you; verified impl tasks

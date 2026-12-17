@@ -17,6 +17,9 @@
 // and state, failures; a click opens it: the plan delta, the task's files (in
 // Preview), the agent working on it or its FAIL-<id> tab, and the buttons its
 // state allows. A command that fails shows its error output under the row.
+// Why: an opened task shows `reason` of `aq status --json` above its buttons, in every state that
+// has one. A blocked task shows it under its row, opened or not (`blocked_reason` with an aq whose
+// status has no `reason`).
 // Jammed (decision 194): while `jam` of a shown project's `aq status --json` is not null, a banner
 // above the tabs says for how many minutes, with a line per root: the task, its state, how many
 // tasks it holds up, and how to release it.
@@ -54,6 +57,8 @@
 // process's own token file (`--token-file`), which the panel never reads: later
 // commands run with AQ_ADMIN_TOKEN_FILE=<path>. Neither is ever an argument.
 // The grant lasts 30 minutes; the next click after that asks again.
+// The notes folder of such a daemon, on this computer, is `aq_notes` of merged.json (decision 216;
+// a full path, `~` is this computer's home), or `vault` and `notes` with a config that has no `aq_notes`.
 // A daemon on another computer (decisions 180, 201): a project whose merged.json has, in
 // the `machines` entry that `daemon_machine` names, a `herdr` naming a machine of
 // `hc machine ls` and a `repo`, runs every `aq` there, in that repo. Its grant is that machine's: the password file (copied
@@ -71,9 +76,13 @@
 // state in decision 149's colours, the title, `dep <id> (not shown)` for `hidden`, and a bracket
 // marked tsNNN beside each run of neighbouring rows of one task set. The daemon routes the
 // lines; the panel only draws what it is given.
+// Search (decision 217): a field above the graph. A text matches a task's id (t238, 238), its task
+// set (ts144) or a part of its title, without upper and lower case. The rows that match are
+// marked and the view moves to the first; Enter goes to the next, after the last to the first.
+// No match: a line says so, and names the All tasks switch while it is off.
 
 import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex, InputState, Input } from "gpui-base";
+import { v_flex, h_flex, InputState, Input, ScrollHandle } from "gpui-base";
 import { theme, appHome, readTextFile, writeTextFile, watchFolder, run, notify, hc, layout, checking } from "herdr";
 // Folders in one form on Windows (paths.js; over9k's, copied).
 import { exec, home, spaces, panes, focused, shared, fix } from "./paths.js";
@@ -134,6 +143,14 @@ function localNotesPath(path, remote, local) {
   const from = remote.replace(/\/+$/, "");
   return path === from || path.startsWith(`${from}/`) ? local + path.slice(from.length) : path;
 }
+// This computer's notes folder, from a merged.json and this computer's home: `aq_notes`
+// (decision 216), else `vault` and `notes`. null: the config names none.
+function notesFolder(config, dir) {
+  const full = (path) => fix(expandHome(String(path), dir)).replace(/\/+$/, "");
+  if (config?.aq_notes) return full(config.aq_notes);
+  if (!config?.vault || !config?.notes) return null;
+  return `${full(config.vault)}/${String(config.notes).replace(/^\/+|\/+$/g, "")}`;
+}
 // `disk_watch <args>`: this computer's with AQ_PROJECT naming the project, or a
 // worker machine's (on: that machine).
 const diskWatch = (folder, machine, args, opts = {}) => (machine
@@ -191,6 +208,25 @@ function messageArgs(action, on) {
   if (action === "dismiss") return ["inbox", "--dismiss"];
   return ["queue", "set", "auto_messages", on ? "off" : "on"];
 }
+// Why a task is in its state: `reason` of `aq status --json`; an aq whose status has none still
+// gives a blocked task's `blocked_reason`. null: nothing to show.
+function reasonOf(task) {
+  const text = task.reason || (task.status === "blocked" ? task.blocked_reason : null);
+  return typeof text === "string" && text.trim() ? text : null;
+}
+// Decision 217: the keys ("folder|id") of the graph rows the search text matches, in the order the
+// graph shows them: by id (t238), number (238), task set (ts144), the row's label, or a part of the title.
+function searchMatches(folders, graphs, text) {
+  const q = String(text ?? "").trim().toLowerCase();
+  if (!q) return [];
+  const low = (x) => String(x ?? "").toLowerCase();
+  const hit = (g) => [low(g.id), low(g.set_id), low(g.label)].includes(q)
+    || (/^\d+$/.test(q) && /^t\d+$/.test(low(g.id)) && Number(low(g.id).slice(1)) === Number(q))
+    || low(g.title).includes(q);
+  return folders.flatMap((f) => (graphs[f]?.data?.rows ?? []).filter(hit).map((g) => `${f}|${g.id}`));
+}
+// The match after `at`, the first again after the last; null without matches.
+const nextMatch = (matches, at) => (matches.length ? matches[(matches.indexOf(at) + 1) % matches.length] : null);
 // Decision 167: the machine a row names, only when the project has several (`project.machines`, from
 // `aq status --json`, empty with one machine). A task that has not started (draft, proposed, approved)
 // shows the machine its card pins, with a 📌; any other shows where it ran (`run_machine`, empty: this
@@ -253,6 +289,12 @@ export default class Queue extends View {
     this.graphs = {}; // folder -> { all, data: aq report graph --json } or { all, error }
     this.graphSeq = 0; // a newer read makes an older one's answer stale
     this.open = null; // "folder|id" of the opened row
+    this.scroll = ScrollHandle.new(); // the list's or the graph's scroll area
+    this.search = InputState.new({ placeholder: "Search id or title" }); // the graph's search (decision 217)
+    this.searchAt = null; // "folder|id" of the match the view is at
+    this.searchScroll = null; // the match the next frame scrolls to
+    this.search.on("change", (_e, cx) => { this.searchTo(this.searchFound()[0] ?? null); cx.notify(); });
+    this.search.on("submit", (_e, cx) => { this.searchTo(nextMatch(this.searchFound(), this.searchAt)); cx.notify(); });
     this.graphOpen = {}; // folder -> id of the task selected in that project's graph (decision 169)
     this.doneOpen = false;
     this.errors = {}; // "folder|id" -> a failed command's error output
@@ -420,8 +462,8 @@ export default class Queue extends View {
   // on they are this computer's, for watchFolder (notesDirs) and the Obsidian links.
   localizeNotes(data, config) {
     const remote = data.project?.notes;
-    if (!remote || !config?.vault || !config?.notes) return;
-    const local = `${fix(expandHome(String(config.vault), home())).replace(/\/+$/, "")}/${String(config.notes).replace(/^\/+|\/+$/g, "")}`;
+    const local = notesFolder(config, home());
+    if (!remote || !local) return;
     data.project.notes = localNotesPath(remote, remote, local);
     for (const task of data.tasks ?? []) {
       if (task.files) task.files = Object.fromEntries(Object.entries(task.files).map(([k, path]) => [k, localNotesPath(path, remote, local)]));
@@ -455,6 +497,13 @@ export default class Queue extends View {
     if (seq !== this.graphSeq) return;
     this.graphs = Object.fromEntries(got);
     cx.notify();
+  }
+
+  // The search's matches in the graphs as last read: a refresh keeps the text and reads them again.
+  searchFound() { return searchMatches(this.shownFolders(), this.graphs, this.search.value()); }
+  searchTo(key) {
+    this.searchAt = key;
+    this.searchScroll = key;
   }
 
   setView(view, cx) {
@@ -965,6 +1014,7 @@ export default class Queue extends View {
       const { task, tasks } = r;
       const agent = agentOf(task), fail = task.status === "failed" ? this.failTab(task.id) : null;
       const acts = buttons(r);
+      const why = task.status === "blocked" ? null : reasonOf(task); // a blocked task's shows under its head
       const files = Object.entries(task.files ?? {});
       const conflict = Boolean(task.merge_conflict) && !isOver(task);
       const conflictFiles = Array.isArray(task.conflict_files) ? task.conflict_files : [];
@@ -992,8 +1042,16 @@ export default class Queue extends View {
             .child(div().child("Revert takes back:"))
             .children(this.revertPlan.plan.map((st, i) => div().id(`rv-${key}-${i}`).pl(8).whitespace_normal()
               .child(`${st.how} ${st.id} (${st.status})${st.reason ? `: ${st.reason}` : ""}${st.how === "skip" && st.note ? ` [${st.note}]` : ""}`)))))
+          .when(Boolean(why), (el) => el.child(div().id(`reason-${key}`).text_size(11.5).line_height("16px")
+            .text_color(t.ansi3).whitespace_normal().child(why)))
           .when(acts.length > 0, (el) => el.child(h_flex().gap(6).items_center().children(acts)));
     };
+
+    // The search's matches. When the one the view is at is gone (another project, a refresh) or the
+    // graph has only now been read, the view goes to the first.
+    const query = this.search.value().trim();
+    const matches = this.view === "graph" ? this.searchFound() : [];
+    if (this.view === "graph" && !matches.includes(this.searchAt)) this.searchTo(matches[0] ?? null);
 
     const row = (r) => {
       const { task, folder, project: proj } = r, machine = machineLabel(task, proj), key = `${folder}|${task.id}`, opened = this.open === key;
@@ -1020,7 +1078,7 @@ export default class Queue extends View {
           .when(Boolean(repo), (el) => el.child(div().flex_none().max_w(80).truncate().text_size(10.5).text_color(t.dim).child(repo)))
           .when(this.mode === "all", (el) => el.child(div().flex_none().max_w(90).truncate().text_size(10.5).text_color(t.muted).child(this.name(folder)))))
         .when(task.status === "blocked", (el) => el.child(div().id(`why-${key}`).px(8).pb(5).pl(30).text_size(11.5).line_height("16px")
-          .text_color(task.blocked_reason ? t.ansi3 : t.dim).whitespace_normal().child(task.blocked_reason || "no reason given")))
+          .text_color(reasonOf(task) ? t.ansi3 : t.dim).whitespace_normal().child(reasonOf(task) || "no reason given")))
         .when(opened, (el) => el.child(detail(r, key)))
         // A command that failed: its error output, under the row.
         .when(Boolean(err), (el) => el.child(div().mx(8).mb(6).px(8).py(5).rounded(6).bg(t.ansi1 + "1f").text_size(11.5)
@@ -1097,8 +1155,10 @@ export default class Queue extends View {
         .when(first, (el) => el.border_t(1)).when(last, (el) => el.border_b(1)));
       const hidden = Array.isArray(g.hidden) ? g.hidden : [];
       const picked = this.graphOpen[folder] === g.id;
-      return h_flex().id(`graph-${folder}|${g.id}`).h(ROW).flex_none().items_center().gap(6).rounded(6).cursor_pointer()
-        .when(picked, (el) => el.bg(t.raised)).hover((s) => s.bg(t.hover))
+      const found = matches.includes(`${folder}|${g.id}`), at = this.searchAt === `${folder}|${g.id}`;
+      return h_flex().id(`graph-${folder}|${g.id}`).h(ROW).w_full().flex_none().items_center().gap(6).rounded(6).cursor_pointer()
+        .when(picked, (el) => el.bg(t.raised)).when(found, (el) => el.bg(t.accent + (at ? "40" : "1f")))
+        .hover((s) => s.bg(t.hover))
         .on_click((_e, cx) => { this.graphOpen = { ...this.graphOpen, [folder]: picked ? null : g.id }; this.revertPlan = null; cx.notify(); })
         .child(h_flex().flex_none().h(ROW).children(cells))
         .child(div().flex_none().text_size(11.5).text_color(t.dim).child(g.label ?? g.id))
@@ -1108,7 +1168,9 @@ export default class Queue extends View {
         .child(bracket)
         .child(div().flex_none().w(44).text_size(10.5).text_color(t.dim).child(g.set_id != null && i === from + Math.floor((to - from) / 2) ? g.set_id : ""));
     };
-    const graphBlocks = () => {
+    // The graph's children of the scroll area. Each row is one of them (scroll_to_item reaches
+    // only direct children); `at` gets each row's index, by "folder|id".
+    const graphBlocks = (at) => {
       const blocks = [];
       for (const f of shownFolders) {
         const gr = this.graphs[f], rows2 = gr?.data?.rows ?? [];
@@ -1129,12 +1191,16 @@ export default class Queue extends View {
                 .child(div().flex_1().min_w(0).truncate().text_size(12.5).child(g.title || g.id))
                 .child(badge(g.status ?? "?", ...statusColor(g.status))))
               .when(task.status === "blocked", (el) => el.child(div().px(8).pb(5).pl(30).text_size(11.5).line_height("16px")
-                .text_color(task.blocked_reason ? t.ansi3 : t.dim).whitespace_normal().child(task.blocked_reason || "no reason given")))
+                .text_color(reasonOf(task) ? t.ansi3 : t.dim).whitespace_normal().child(reasonOf(task) || "no reason given")))
               .child(detail({ task, folder: f, tasks, project: this.projects[f]?.data?.project }, key))
               .when(Boolean(err), (el) => el.child(div().mx(8).mb(6).px(8).py(5).rounded(6).bg(t.ansi1 + "1f").text_size(11.5)
                 .line_height("16px").text_color(t.ansi1).whitespace_normal().child(err))));
           }
-          blocks.push(v_flex().px(8).pt(4).children(rows2.map((x, i) => graphRow(f, x, cols, i, rows2))));
+          blocks.push(div().h(4).flex_none());
+          rows2.forEach((x, i) => {
+            at.set(`${f}|${x.id}`, blocks.length);
+            blocks.push(div().px(8).flex_none().child(graphRow(f, x, cols, i, rows2)));
+          });
         }
       }
       return blocks;
@@ -1310,6 +1376,23 @@ export default class Queue extends View {
 
     const noQueue = showHere && hereP && !hereP.queue;
     const unstarted = (showHere ? [this.here] : Object.keys(this.projects)).filter((f) => this.projects[f]?.unstarted);
+    const graphAt = new Map();
+    const graphKids = this.view === "graph" && !noQueue ? graphBlocks(graphAt) : [];
+    if (this.view === "graph" && !noQueue) {
+      // The scroll area's children before the graph's: the unstarted and error lines.
+      const to = graphAt.get(this.searchScroll);
+      if (to != null) { this.scroll.scroll_to_item(unstarted.length + errorsShown.length + to); this.searchScroll = null; }
+    }
+    const searchBar = () => {
+      const i = matches.indexOf(this.searchAt);
+      const read = shownFolders.filter((f) => this.projects[f]?.queue).every((f) => this.graphs[f]);
+      return v_flex().flex_none().px(10).pt(5).gap(3)
+        .child(h_flex().gap(6).items_center()
+          .child(Input.new(this.search).flex_1().min_w(0).h(22).px(6).rounded(5).bg(t.raised).text_size(11.5).text_color(t.foreground))
+          .when(matches.length > 0, (el) => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child(`${i + 1}/${matches.length}`))))
+        .when(Boolean(query) && read && !matches.length, (el) => el.child(div().id("search-none").text_size(11).text_color(t.dim).whitespace_normal()
+          .child(`No task matches "${query}".${this.graphAll ? "" : ' Tasks that ended earlier are hidden: the "All tasks" switch shows all.'}`)));
+    };
     const counts = GROUPS.filter(([k]) => k !== "done" && groups[k].length).map(([k, label]) => `${groups[k].length} ${label.toLowerCase()}`);
     return v_flex().size_full().min_h(0).rounded(10).overflow_hidden().bg(t.background).border_1().border_color(t.border).text_color(t.foreground).text_size(13)
       .child(v_flex().flex_none().border_b(1).border_color(t.border)
@@ -1353,14 +1436,15 @@ export default class Queue extends View {
         .child(tab("view-list", "List", this.view === "list", (cx) => this.setView("list", cx)))
         .child(tab("view-graph", "Graph", this.view === "graph", (cx) => this.setView("graph", cx)))
         .when(this.view === "graph", (el) => el.child(div().id("graph-all").tooltip("Also the tasks that ended more than 24 hours ago and the archived ones (aq report graph --all)").child(tab("graph-all-sw", "All tasks", this.graphAll, (cx) => this.setGraphAll(!this.graphAll, cx))))))
-      .child(v_flex().id("queue-scroll").flex_1().min_h(0).overflow_y_scrollbar().px(8).pb(8)
+      .when(this.view === "graph" && !noQueue, (el) => el.child(searchBar()))
+      .child(v_flex().id("queue-scroll").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.scroll).px(8).pb(8)
         .when(noQueue && !hereP.unstarted, (el) => el.child(div().px(8).py(6).text_size(12).text_color(t.dim).child(`No queue in this project (no ${CONFIG} in ${this.name(this.here)})`)))
         .children(unstarted.map((f) => div().px(8).py(6).text_size(12).text_color(t.dim).whitespace_normal().child(`This queue has not been started yet (no ${MERGED} in ${this.name(f)})`)))
         .children(errorsShown.map((f) => div().mx(8).my(4).px(8).py(5).rounded(6).bg(t.ansi1 + "1f").text_size(11.5).text_color(t.ansi1).whitespace_normal()
           .child(`${this.name(f)}: ${this.projects[f].error}`)))
         .when(this.view === "list" && !noQueue && !rows.length && !errorsShown.length && (shownFolders.length || !unstarted.length), (el) => el.child(div().px(8).py(6).text_size(12).text_color(t.dim)
           .child(shownFolders.length ? "No tasks" : "No pinned project has a queue")))
-        .children(this.view === "graph" ? (noQueue ? [] : graphBlocks()) : GROUPS.flatMap(([k, label]) => section(k, label))))
+        .children(this.view === "graph" ? graphKids : GROUPS.flatMap(([k, label]) => section(k, label))))
       .when(Boolean(this.queueFolder()), (el) => el.child(cardsBlock()).child(roleBlock()))
       .child(footer());
   }

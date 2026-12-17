@@ -127,7 +127,10 @@ function readScreen(text) {
   return { live: live ? live.replace(/^\s*\S\s+/, "").trim() : "", ask, mode, tip, draft, ...details, hint: tryLine ? tryLine[1] : null, lines: lines.filter((l, i, all) => l.trim() || (all[i - 1] ?? "").trim()).slice(-60) };
 }
 
-const MEDIA = () => `${appHome()}/mods/over9k-chat-media/`;
+// The pictures the Chat view shows: image() only reads files under Herdr's home, and
+// this is outside mods/ (a write in a mod's folder reloads it).
+const MEDIA_SRC = "data/over9k-chat/media/";
+const MEDIA = () => `${appHome()}/${MEDIA_SRC}`;
 // The last read of each session, kept while Herdr runs: a chat opened again
 // (switching CLI → Chat) draws at once from it, then only checks for what's new.
 const LAST = new Map();
@@ -302,7 +305,7 @@ export default class Chat extends View {
         const path = (fresh && fresh !== this.path ? fresh : null) ?? this.path ?? await locate(h, this.terminal, cwd);
         if (!path) { this.unsupported = true; this.note = ""; cx.notify(); return; }
         const media = MEDIA();
-        const r = await python(["-I", `${DIR()}/chat.py`, h, path, path === this.path && this.size != null ? `${this.path}\t${this.size}` : "", "300", media, "mods/over9k-chat-media/"]).catch(() => null);
+        const r = await python(["-I", `${DIR()}/chat.py`, h, path, path === this.path && this.size != null ? `${this.path}\t${this.size}` : "", "300", media, MEDIA_SRC]).catch(() => null);
         let got = null;
         try { got = JSON.parse(r?.stdout ?? ""); } catch {}
         // Nothing new in the conversation: a redraw only if the screen changed (the
