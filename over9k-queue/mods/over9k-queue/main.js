@@ -8,8 +8,8 @@
 // `aq status --json` and `disk_watch check --json`
 // (never from text meant for people), read again whenever the notes vault's
 // tasks/, results/ or review/ change (watchFolder), and every 30s.
-// Two tabs: the project you're in (its repo's main checkout, if it has
-// `.aq_config/00-queue.user.toml`), and All (the sidebar's pinned projects that have one,
+// Two tabs: the project you're in (the first of its worktree, its repo's main checkout and
+// the repo's other worktrees that has `.aq_config/00-queue.user.toml`), and All (the sidebar's pinned projects that have one,
 // and the one you're in; each row names its project). The config's values are read
 // from `.aq_config/merged.json`, which aq writes (decision 189); while a project has
 // no merged.json, the panel says its queue has not been started and runs no aq for it.
@@ -74,6 +74,15 @@ import { theme, appHome, readTextFile, writeTextFile, watchFolder, run, notify, 
 import { exec, home, spaces, panes, focused, shared, fix } from "./paths.js";
 
 const CONFIG = ".aq_config/00-queue.user.toml"; // a project with a queue has this; never parsed here
+// `sh -c` script: the project of folder $1, a queue's if it has one ($2 is CONFIG). The first
+// with $2 of: the root of $1's worktree, the main checkout, the repo's other worktrees; with
+// none, the main checkout; outside a git repo, $1.
+const HERE = 't=$(git -C "$1" rev-parse --show-toplevel 2>/dev/null); '
+  + 'g=$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null); '
+  + 'case "$g" in */.git) m=${g%/.git} ;; *) m=$t ;; esac; '
+  + 'if [ -z "$m" ]; then echo "$1"; exit; fi; '
+  + '{ printf "%s\\n" "$t" "$m"; git -C "$1" worktree list --porcelain 2>/dev/null | sed -n "s/^worktree //p"; } | '
+  + '{ while IFS= read -r d; do if [ -n "$d" ] && [ -f "$d/$2" ]; then printf "%s\\n" "$d"; exit; fi; done; printf "%s\\n" "$m"; }';
 const MERGED = ".aq_config/merged.json"; // the merged config, written by aq once the queue has started
 // `sh -c` script that runs `name` through the user's shell (exec and `hc exec`
 // start programs without one), so ~/.zshenv's PATH and CLAUDE_CODE_TMPDIR apply.
@@ -210,7 +219,7 @@ const LEVEL_RANK = { ok: 0, warn: 1, critical: 2 };
 export default class Queue extends View {
   init(_props, cx) {
     try { this.mode = localStorage.getItem("queue.mode") === "all" ? "all" : "here"; } catch { this.mode = "here"; }
-    this.here = null; // the project you're in (a main checkout), or null
+    this.here = null; // the project you're in (a main checkout or a worktree), or null
     this.hereFrom = null;
     this.projects = {}; // folder -> { queue: bool, unstarted: bool (no MERGED yet), data: aq status --json, error }
     try { this.view = localStorage.getItem("queue.view") === "graph" ? "graph" : "list"; } catch { this.view = "list"; }
@@ -280,7 +289,8 @@ export default class Queue extends View {
   }
 
   // The project you're in: the focused terminal's folder (else the shown
-  // space's), as its repo's main checkout. Spaces on other computers: none.
+  // space's), as the folder HERE gives for it: the worktree of its repo that has a
+  // queue, else the main checkout. Spaces on other computers: none.
   findHere(cx) {
     const f = focused(), s = spaces().find((x) => x.active);
     if (s?.machine) { if (this.here !== null) { this.here = null; this.hereFrom = null; this.reload(); } return; }
@@ -288,7 +298,7 @@ export default class Queue extends View {
     if (from === this.hereFrom) { if (this.here) cx.notify(); return; } // redraw: the "Ns ago" grows
     this.hereFrom = from;
     cx.spawn(async (cx) => {
-      const r = await exec("sh", ["-c", 'c=$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null); case "$c" in */.git) echo "${c%/.git}" ;; *) git -C "$1" rev-parse --show-toplevel 2>/dev/null || echo "$1" ;; esac', "sh", from]).catch(() => null);
+      const r = await exec("sh", ["-c", HERE, "sh", from, CONFIG]).catch(() => null);
       if (this.hereFrom !== from) return;
       const here = fix((r?.stdout ?? "").trim() || from).replace(/\/+$/, "") || null;
       if (here === this.here) return;
