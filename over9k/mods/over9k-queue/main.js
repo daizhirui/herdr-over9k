@@ -49,9 +49,9 @@
 // process's own token file (`--token-file`), which the panel never reads: later
 // commands run with AQ_ADMIN_TOKEN_FILE=<path>. Neither is ever an argument.
 // The grant lasts 30 minutes; the next click after that asks again.
-// A daemon on another computer (decision 180): a project whose merged.json has
-// `daemon_herdr` naming a machine of `hc machine ls`, and `daemon_path`, runs every
-// `aq` there, in daemon_path. Its grant is that machine's: the password file (copied
+// A daemon on another computer (decisions 180, 201): a project whose merged.json has, in
+// the `machines` entry that `daemon_machine` names, a `herdr` naming a machine of
+// `hc machine ls` and a `repo`, runs every `aq` there, in that repo. Its grant is that machine's: the password file (copied
 // with `hc file write --on`, from stdin) and the token file are in a private temp
 // folder there, deleted when the grant expires or the panel closes. The notes paths
 // aq gives are that machine's; this computer's vault copy is watched and opened.
@@ -119,6 +119,8 @@ const aq = (folder, args, opts = {}) => aqAt(routes.get(folder), folder, [], arg
 // A command only the user may run: `aq <args>` with this process's token file on
 // that computer (AQ_ADMIN_TOKEN_FILE holds a path, not a secret).
 const aqUser = (folder, file, args, opts = {}) => aqAt(routes.get(folder), folder, [`AQ_ADMIN_TOKEN_FILE=${file}`], args, opts);
+// The `machines` entry of the daemon's computer in a merged.json (decision 201).
+const daemonEntry = (config) => (typeof config?.daemon_machine === "string" ? config.machines?.[config.daemon_machine] : null);
 const expandHome = (path, dir) => (path === "~" || path.startsWith("~/") ? dir + path.slice(1) : path);
 // A path `aq` gave from the daemon's computer, as this computer has it: what is
 // under `remote` (aq's project.notes) is under `local` (this computer's notes).
@@ -250,7 +252,7 @@ export default class Queue extends View {
     this.grants = new Map(); // machine ("" for this one) -> { file, expires, folder, route }: this process's token file there (aq's grants are not per project)
     this.remoteDirs = new Map(); // private temp folders on other machines: dir -> { on, deleteAt }
     this.herdrMachines = null; // every name `hc machine ls` lists (this computer is not one), once read
-    this.remoteHomes = {}; // machine -> its home folder, for a daemon_path under ~
+    this.remoteHomes = {}; // machine -> its home folder, for a daemon's repo under ~
     this.tmp = null; // a private temp folder (mktemp -d, 0700) here, for the password file and this computer's token file
     this.ask = null; // the open password box: { folder, run, id, busy }
     this.askSeq = 0;
@@ -349,7 +351,7 @@ export default class Queue extends View {
     const found = await Promise.all(folders.map(async (folder) => (await read(`${folder}/${CONFIG}`)) != null));
     const texts = await Promise.all(folders.map((folder, i) => (found[i] ? read(`${folder}/${MERGED}`) : null)));
     const configs = texts.map((text) => (text == null ? null : parse(text)));
-    if (configs.some((c) => c?.daemon_herdr)) await this.loadHerdrMachines();
+    if (configs.some((c) => daemonEntry(c)?.herdr)) await this.loadHerdrMachines();
     await Promise.all(folders.map(async (folder, i) => {
       // With no merged.json the daemon's computer is not known either: no aq is run.
       if (texts[i] == null) { routes.delete(folder); next[folder] = { queue: false, unstarted: found[i] }; return; }
@@ -368,7 +370,7 @@ export default class Queue extends View {
     if (this.view === "graph") await this.loadGraph(cx);
   }
 
-  // Decision 180: where this project's `aq` runs. A daemon_herdr that
+  // Decisions 180, 201: where this project's `aq` runs. A `herdr` that
   // `hc machine ls` does not list is this computer (or unknown): aq runs here.
   async loadHerdrMachines() {
     const r = await hc(["machine", "ls", "--json"]).catch(() => null);
@@ -376,7 +378,7 @@ export default class Queue extends View {
     if (Array.isArray(list)) this.herdrMachines = new Set(list.map((m) => m.name).filter(Boolean)); // else: the last list read
   }
   async setRoute(folder, config) {
-    const on = config?.daemon_herdr, path = config?.daemon_path;
+    const entry = daemonEntry(config), on = entry?.herdr, path = entry?.repo;
     if (typeof on !== "string" || typeof path !== "string" || !on || !path || !this.herdrMachines?.has(on)) { routes.delete(folder); return; }
     if (!path.startsWith("~")) { routes.set(folder, { on, path }); return; }
     // No shell opens up the ~ there: ask that machine for its home.

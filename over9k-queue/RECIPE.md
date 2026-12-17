@@ -49,8 +49,8 @@ a 10px radius. Colours are theme names.
 - **A project has a queue** when it has `.aq_config/00-queue.user.toml`. The panel
   runs `aq` with `AQ_PROJECT` set to the project. `aq` and `disk_watch` are found on
   the `PATH` of your shell (`$SHELL -c`), here and on other machines.
-- **Config values** (`daemon_herdr` and `daemon_path`, the machine and folder to run
-  `aq` in; `vault` and `notes`) are read from `.aq_config/merged.json`, the merged
+- **Config values** (`daemon_machine`, whose entry in `machines` has `herdr` and
+  `repo`, the machine and folder to run `aq` in; `vault` and `notes`) are read from `.aq_config/merged.json`, the merged
   config that aq's daemon writes. The panel doesn't parse the TOML files. Until
   `merged.json` is there, the queue has not been started and no `aq` is run for it.
 - **What it shows** comes from `aq status --json` and `disk_watch check --json`.
