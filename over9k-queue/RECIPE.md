@@ -77,6 +77,13 @@ a 10px radius. Colours are theme names.
   Merged (`ansi2`) and Failed or dropped (`ansi1`), with a legend below. Hovering a
   bar shows each part's count in a tooltip. In All, the head names the project it
   is for.
+- **Usage by role**, folded (with a chevron), above the footer: a row per role with
+  its output tokens, its cost in dollars and the percent that is its share of the
+  cost, so the bars show the share of cost. "Costs are at list price" stands below.
+  Hovering a role's row shows each vendor's share of the role's cost, with its cost,
+  and the models without a price. Under the row, one line per model has its tokens;
+  a model without a price says "no price", and no cost or percent counts it. "Last
+  24 hours" limits it to the last day.
 - **Footer**, with a 1px `border` above: "aq queue run is running" / "is not
   running" (with Start), folding open to each machine's volumes (free space
   per path), the agent folders' sizes, "Start disk_watch" when it isn't running,
@@ -116,6 +123,10 @@ a 10px radius. Colours are theme names.
   empty field takes the marks away. A refresh keeps the text.
 - **Cards per day** comes from `aq report stats --json --since 7d`, read when the block
   is opened and, while it is open, with every refresh of the panel.
+- **Usage by role** comes from `aq report usage --by-role --json` (with `--since 24h`
+  for "Last 24 hours"), read when the block is opened and, while it is open, with
+  every refresh of the panel. With an `aq` that gives no `cost_percent`, the bars
+  show the share of the output tokens, and no cost.
 - **Groups:** proposed, proposed-drop and failed need you; verified impl tasks
   too when the project doesn't merge on its own (`auto_merge` off). Exp tasks
   end at verified, review and analysis tasks at reviewed.
