@@ -17,8 +17,8 @@ a 10px radius. Colours are theme names.
     (`ansi2` ok, `ansi3` warn, `ansi1` critical), and the project's mode
     (`unattended` in `ansi3`).
 - **Switches**, in the header, for the project you're in: `auto_ready`, `auto_impl`,
-  `auto_decide`, `auto_merge` and `merge_test`, in the order of the work, then the
-  max-hours box. Each says `on` (`ansi2` text and border) or `off` (`muted`), as
+  `auto_decide`, `auto_merge` and `merge_test`, in the order of the work, then
+  "auto_impl total time [ ] hours", the box for that limit. Each says `on` (`ansi2` text and border) or `off` (`muted`), as
   `auto_messages` below does too. Beside `auto_impl`, in 10.5px `dim`: "since MM-DD
   HH:MM" while it is on, and the last tick ("tick MM-DD HH:MM ok", or "failed" in
   `ansi1`). `merge_test` is greyed out ("no test command in the config") while the
@@ -30,8 +30,9 @@ a 10px radius. Colours are theme names.
   Below: **Send** (`accent`), **Dismiss** and the switch `auto_messages: on|off`.
   With no message waiting it shows 0, and Send and Dismiss are `dim` and do nothing.
   With an `aq` whose status has no `messages`, none of this shows.
-- **Above the tabs**, under the banners for a jammed queue and an `aq` of another
-  version: a block on an `ansi3` tint for each machine with slots that are not set up
+- **Above the tabs**, the notices stand one under another, each only as high as its
+  text (a long one scrolls); the tabs and the list take the rest of the height. Under
+  the banners for an `aq` of another version and a jammed queue: a block on an `ansi3` tint for each machine with slots that are not set up
   (each slot, why, and the command to run), then a line for the last merge test of
   each integration branch (branch, commit, state; a green dot while it runs; a failed
   one on an `ansi1` tint with the file of its output).

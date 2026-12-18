@@ -116,7 +116,7 @@ const MERGED = ".aq_config/merged.json"; // the merged config, written by aq onc
 const viaShell = (name) => `exec "\${SHELL:-/bin/sh}" -c '${name} "$@"' ${name} "$@"`;
 const AQ = viaShell("aq");
 const DISK_WATCH = viaShell("disk_watch");
-const CLI = 2; // the version of aq's commands this panel is written for (`cli` of `aq status --json`, decision 196)
+const CLI = 3; // the version of aq's commands this panel is written for (`cli` of `aq status --json`, decision 196)
 const USAGE_TIMEOUT = 300000; // `--usage` runs du over the agent folders
 const PASSWORD_TIMEOUT = 60000; // the password box closes after this long with no input (decision 70)
 const ROLE_SINCE = "24h"; // the "Last 24 hours" switch of the usage by role
@@ -921,7 +921,7 @@ export default class Queue extends View {
     if (!folder || !this.projects[folder]?.queue) return;
     if (text === "") return this.setOption(folder, ["queue", "set", "auto_impl_max_hours", "off"], cx);
     const n = Number(text);
-    if (!Number.isFinite(n) || n <= 0) { this.headerMsg = "Max hours must be a positive number (empty to clear)"; return cx.notify(); }
+    if (!Number.isFinite(n) || n <= 0) { this.headerMsg = "auto_impl total time must be a positive number of hours (empty to clear)"; return cx.notify(); }
     this.setOption(folder, ["queue", "set", "auto_impl_max_hours", String(n)], cx);
   }
 
@@ -1438,8 +1438,11 @@ export default class Queue extends View {
               .child(`${m} · ${usageLine(usageSum({ [m]: u }))}`)))))));
     };
 
+    // The notices above the tabs (jam, version, slot setup, merge tests) are each as high as their
+    // text, up to a limit. They scroll with overflow_y_scroll: the wrapper overflow_y_scrollbar
+    // puts around its element takes a share of the panel's free height.
     // Decision 194: a block per shown project whose queue is jammed; `jam` is null otherwise.
-    const jamBanner = (folders) => v_flex().id("jam-banner").flex_none().max_h(180).overflow_y_scrollbar().px(8).pt(8).gap(6)
+    const jamBanner = (folders) => v_flex().id("jam-banner").flex_none().max_h(180).overflow_y_scroll().px(8).pt(8).gap(6)
       .children(folders.map((f) => {
         const { jam, tasks } = this.projects[f].data;
         return v_flex().id(`jam-${f}`).px(10).py(7).gap(4).rounded(8).bg(t.ansi1 + "1f").border_1().border_color(t.ansi1)
@@ -1455,7 +1458,7 @@ export default class Queue extends View {
     const jammed = shownFolders.filter((f) => this.projects[f]?.data?.jam);
 
     // Decision 196: a block per shown project whose aq has another `cli` than this panel; none counts as older.
-    const cliBanner = (folders) => v_flex().id("cli-banner").flex_none().max_h(180).overflow_y_scrollbar().px(8).pt(8).gap(6)
+    const cliBanner = (folders) => v_flex().id("cli-banner").flex_none().max_h(180).overflow_y_scroll().px(8).pt(8).gap(6)
       .children(folders.map((f) => {
         const cli = this.projects[f].data.cli;
         const versions = `(cli ${cli ?? "none"}, panel ${CLI})`;
@@ -1468,7 +1471,7 @@ export default class Queue extends View {
     const mismatched = shownFolders.filter((f) => this.projects[f]?.data && this.projects[f].data.cli !== CLI);
 
     // Decision 202: each machine with slots that are not set up, why, and the command to run.
-    const setupBanner = (folders) => v_flex().id("setup-banner").flex_none().max_h(160).overflow_y_scrollbar().px(8).pt(8).gap(6)
+    const setupBanner = (folders) => v_flex().id("setup-banner").flex_none().max_h(160).overflow_y_scroll().px(8).pt(8).gap(6)
       .children(folders.flatMap((f) => this.projects[f].data.slot_setup.map((m) => v_flex().id(`setup-${f}-${m.machine}`)
         .px(10).py(7).gap(2).rounded(8).bg(t.ansi3 + "1f").border_1().border_color(t.ansi3).text_size(11.5).line_height("16px")
         .child(div().font_semibold().text_color(t.ansi3).whitespace_normal()
@@ -1478,7 +1481,7 @@ export default class Queue extends View {
     const unset = shownFolders.filter((f) => this.projects[f]?.data?.slot_setup?.length > 0);
 
     // Decision 208: the last merge test of each integration branch itself.
-    const testsBanner = (folders) => v_flex().id("tests-banner").flex_none().max_h(120).overflow_y_scrollbar().px(8).pt(8).gap(4)
+    const testsBanner = (folders) => v_flex().id("tests-banner").flex_none().max_h(120).overflow_y_scroll().px(8).pt(8).gap(4)
       .children(folders.flatMap((f) => this.projects[f].data.merge_test.map((test) => {
         const state = testState(test.state);
         return v_flex().id(`test-${f}-${test.branch}`).px(10).py(4).gap(2).rounded(8).border_1().border_color(state === "failed" ? t.ansi1 : t.border)
@@ -1567,8 +1570,9 @@ export default class Queue extends View {
             ? div().id("merge-test-toggle").h(22).px(8).flex_none().flex().items_center().rounded(5).border_1().border_color(t.border)
               .text_size(11.5).text_color(t.dim).child("merge_test: no test command in the config")
             : toggle("merge-test-toggle", "merge_test", Boolean(headP.merge_test), (cx) => this.toggle(this.here, "merge_test", Boolean(headP.merge_test), cx))))
-          .child(h_flex().gap(4).items_center().text_size(10.5).text_color(t.dim).child("max hours")
-            .child(Input.new(this.maxHoursInput).w(48).h(22).px(6).rounded(5).bg(t.raised).text_size(11.5).text_color(t.foreground)))
+          .child(h_flex().gap(4).items_center().text_size(10.5).text_color(t.dim).child("auto_impl total time")
+            .child(Input.new(this.maxHoursInput).w(48).h(22).px(6).rounded(5).bg(t.raised).text_size(11.5).text_color(t.foreground))
+            .child("hours"))
           .when(stopped != null, (el) => el.child(div().id("auto-impl-stopped").tooltip(stoppedWhy).child(badge("⚠ stopped", t.ansi3))))))
         .when(Boolean(msgs), (el) => el.child(messagesBlock(this.here, msgs, Boolean(headP.auto_messages))))
         .when(Boolean(this.ask), (el) => el.child(v_flex().gap(4).mx(14).mb(8).px(8).py(6).rounded(6).bg(t.accent + "1f")
