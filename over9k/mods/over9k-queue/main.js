@@ -41,22 +41,23 @@
 // status has no `reason`).
 // The panel's top, from the top (queue_panel.zh 2.3 item 1):
 // 1. "Queue", the project you're in, its id prefix (`id_prefix`, when it has one), whether its daemon
-//    runs and whether it was stopped (`stopped`), its last tick (red when it failed), the
-//    counts of the groups, the tokens used and the lowest free space.
-// 2. Its switches, in the order of the work: auto_ready, auto_impl, auto_decide, auto_merge and
+//    runs and whether it was stopped (`stopped`), its last tick (red when it failed).
+// 2. The counts of the groups, the tokens used and the lowest free space.
+// 3. Its switches, in the order of the work: auto_ready, auto_impl, auto_decide, auto_merge and
 //    merge_test (turning auto_impl or auto_decide on takes a second click; off takes one), each an
 //    `aq queue set`. A switch is green when on and muted when off. merge_test is greyed out while the
 //    config has no test command; auto_ready and merge_test are hidden with an aq that has no such field.
-// 3. auto_impl's details, always: the max-hours box, so the limit can be set before auto_impl is on;
+// 4. auto_impl's details, always: the max-hours box, so the limit can be set before auto_impl is on;
 //    while it is on also since when and, with a limit, when it ends (`auto_impl_since` plus the limit);
 //    why it stopped itself.
-// 4. The confirms, the password box and a command's error output, each under the line it belongs to.
-//    Then the queue's goal, when it has one: its text, its state (with why it is paused), how often
-//    design is reminded and when it last was.
-// 5. Messages for design (decision 213), one line, only while some wait: the count of each kind
-//    (`messages.waiting` of `aq status --json`; a click on a kind shows its texts), then Send
-//    (`aq inbox --send`), Dismiss (`aq inbox --dismiss`) and the auto_messages switch
-//    (`aq queue set auto_messages on|off`), one click each.
+// 5. The auto_messages switch (`aq queue set auto_messages on|off`) and the inbox of design
+//    (decision 213), one line, always: how many messages wait (`messages.waiting` of
+//    `aq status --json`), the count of each kind (a click on a kind shows its texts under the line),
+//    then Send (`aq inbox --send`) and Dismiss (`aq inbox --dismiss`), greyed out while none wait.
+//    One click each.
+//    The confirms, the password box and a command's error output stand each under the line it belongs
+//    to. Then the queue's goal, when it has one: its text, its state (with why it is paused), how
+//    often design is reminded and when it last was.
 // 6. The notices, in one box, the most urgent first; more than one fold into one line that a click
 //    opens (kept while the panel runs). A panel of another version than aq (decision 196: `cli` of a
 //    shown project's `aq status --json` is not CLI, and the box says which side is out of date; no
@@ -1759,21 +1760,25 @@ export default class Queue extends View {
         .when(open, (el) => el.child(v_flex().id("notices-body").flex_none().max_h(240).overflow_y_scroll().gap(3).children(notices.map((n) => n.body))));
     };
 
-    // Decision 213: the waiting messages for design, a line of the header while there are any.
+    // Decision 213: the auto_messages switch and the messages for design that wait, a line of the header.
     const messagesBlock = (folder, msgs, on) => {
       const isOpen = (kind) => this.openKinds.has(`${folder}|${kind}`);
-      const act = (action, label, color) => button(`messages-${action}`, label, (cx) => this.setOption(folder, messageArgs(action), cx, "messages"), color);
+      // with no message there is nothing to send or dismiss: the button is greyed out and does nothing
+      const act = (action, label, color) => (msgs.count > 0
+        ? button(`messages-${action}`, label, (cx) => this.setOption(folder, messageArgs(action), cx, "messages"), color)
+        : div().id(`messages-${action}`).h(22).px(8).flex_none().flex().items_center().rounded(5).border_1()
+          .border_color(t.border).text_size(11.5).text_color(t.dim).child(label));
       const opened = msgs.kinds.filter(([kind]) => isOpen(kind));
       return v_flex().px(14).pb(8).gap(6)
         .child(h_flex().id("messages-line").flex_wrap().gap(4).items_center().text_size(11.5)
+          .child(toggle("auto-messages-toggle", "auto_messages", on, (cx) => this.setOption(folder, messageArgs("auto", on), cx, "messages")))
           .child(div().pr(2).text_size(10.5).text_color(t.dim).child(`messages for design ${msgs.count}`))
           .children(msgs.kinds.map(([kind, list]) => tab(`messages-kind-${kind}`, `${kind} ${list.length}`, isOpen(kind), () => {
             const key = `${folder}|${kind}`;
             if (!this.openKinds.delete(key)) this.openKinds.add(key);
           })))
           .child(act("send", "Send", t.accent))
-          .child(act("dismiss", "Dismiss"))
-          .child(toggle("auto-messages-toggle", "auto_messages", on, (cx) => this.setOption(folder, messageArgs("auto", on), cx, "messages"))))
+          .child(act("dismiss", "Dismiss")))
         .when(opened.length > 0, (el) => el.child(v_flex().id("messages-texts").max_h(160).overflow_y_scrollbar().px(8).py(6).gap(6).rounded(6).bg(t.raised)
           .text_size(11.5).line_height("16px")
           .children(opened.flatMap(([kind, list]) => list.map((m, i) => v_flex().id(`messages-text-${kind}-${m?.id ?? i}`).gap(1)
@@ -1842,13 +1847,15 @@ export default class Queue extends View {
             .child(headP.running ? "daemon running" : "daemon not running")))
           .when(Boolean(headP?.stopped), (el) => el.child(div().id("header-stopped").flex_none().text_size(10.5).text_color(t.ansi1).child("stopped (aq queue stop)")))
           .when(Boolean(tick), (el) => el.child(div().flex_none().text_size(10.5).text_color(tick.ok === false ? t.ansi1 : t.dim)
-            .child(`tick ${fmtClock(tick.time)} ${tick.ok === false ? "failed" : "ok"}`)))
+            .child(`tick ${fmtClock(tick.time)} ${tick.ok === false ? "failed" : "ok"}`))))
+        // 2: what the queue holds and uses.
+        .child(h_flex().id("header-counts").flex_wrap().px(14).pb(8).gap(6).items_center()
           .children(counts.map((c) => badge(c)))
           .child(div().flex_1())
           .when(Boolean(totalU), (el) => el.child(div().id("usage-total").flex_none().text_size(10.5).text_color(t.dim)
             .tooltip(`${usageLine(totalU)} · thinking ${fmtTok(totalU.thinking)}`).child(`${fmtTok(totalU.output + totalU.input)} tok`)))
           .when(Boolean(worst), (el) => el.child(div().flex_none().text_size(10.5).text_color(levelColor(worst.level)).child(`${Math.round(worst.free_gib)} GiB`))))
-        // 2: the switches, in the order of the work: a card gets into a set, the set starts, it merges.
+        // 3: the switches, in the order of the work: a card gets into a set, the set starts, it merges.
         .when(Boolean(headP), (el) => el.child(h_flex().id("header-switches").flex_wrap().gap(6).px(14).pb(8).items_center()
           .when(headP.auto_ready !== undefined, (el) => el.child(toggle("auto-ready-toggle", "auto_ready", Boolean(headP.auto_ready),
             (cx) => this.toggle(this.here, "auto_ready", Boolean(headP.auto_ready), cx))))
@@ -1860,23 +1867,22 @@ export default class Queue extends View {
               .text_size(11.5).text_color(t.dim).child("merge_test: no test command in the config")
             : toggle("merge-test-toggle", "merge_test", Boolean(headP.merge_test), (cx) => this.toggle(this.here, "merge_test", Boolean(headP.merge_test), cx))))))
         .children(under("switch"))
-        // 3: auto_impl's details, also while it is off, so that the limit can be set first.
+        // 4: auto_impl's details, also while it is off, so that the limit can be set first.
         .when(Boolean(impl), (el) => el.child(h_flex().id("header-auto-impl").flex_wrap().gap(4).px(14).pb(8).items_center().text_size(10.5).text_color(t.dim)
           .child(div().child(impl.on ? `auto_impl on${impl.since ? ` since ${impl.since}` : ""} · total time` : "auto_impl total time"))
           .child(Input.new(this.maxHoursInput).w(48).h(22).px(6).rounded(5).bg(t.raised).text_size(11.5).text_color(t.foreground))
           .child(div().child(impl.ends ? `hours · ends ${impl.ends}` : "hours"))
           .when(impl.stopped != null, (el) => el.child(div().id("auto-impl-stopped").w_full().text_color(t.ansi3).whitespace_normal().child(`⚠ stopped: ${impl.stopped}`)))))
-        // 4: what belongs under the lines above (the switches' is under them).
         .children(under("hours"))
+        // 5: the auto_messages switch and the messages for design.
+        .when(Boolean(msgs), (el) => el.child(messagesBlock(this.here, msgs, Boolean(headP.auto_messages))))
+        .children(under("messages"))
         .children(under(null))
         .when(Boolean(goal), (el) => el.child(v_flex().id("header-goal").px(14).pb(8).gap(3)
           .child(div().text_size(11.5).line_height("16px").whitespace_normal().child(`goal: ${goal.text}`))
           .child(h_flex().flex_wrap().gap(6).items_center().text_size(10.5).text_color(t.dim)
             .child(badge(goal.state, headP.goal.state === "active" ? t.ansi2 : t.ansi3))
-            .child(div().child(goal.every)))))
-        // 5: the messages for design.
-        .when(Boolean(msgs) && msgs.count > 0, (el) => el.child(messagesBlock(this.here, msgs, Boolean(headP.auto_messages))))
-        .children(under("messages")))
+            .child(div().child(goal.every))))))
       // 6: the notices.
       .when(notices.length > 0, (el) => el.child(noticesBox()))
       .child(h_flex().flex_wrap().min_h(30).gap(2).px(8).pt(5).items_center().text_size(11.5)
