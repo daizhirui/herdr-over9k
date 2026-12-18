@@ -33,6 +33,11 @@ a 10px radius. Colours are theme names.
      confirms and a switch's error under the switches, the hours box's under its
      line, Send's and Dismiss's under the messages. The password box is under the
      line whose button asked; for a row's or the footer's button, under line 3.
+     The queue's **goal**, when it has one, stands under line 3 and its confirms:
+     its text, its state as a badge (`ansi2` active, else `ansi3`; with why it is
+     paused) and "every 30 min · last reminded 18:00" (or "never"). Line 1 also has
+     "prefix X-" after the project's name when the queue has an id prefix, and
+     "stopped (aq queue stop)" in `ansi1` while the status says it was stopped.
   5. **Messages for design**, one line, only while some wait: "messages for design
      N" (10.5px, `dim`), one chip per kind of waiting message with its count
      (`blocked 2`), **Send** (`accent`), **Dismiss** and the switch
@@ -74,14 +79,16 @@ a 10px radius. Colours are theme names.
   `ansi1` when it has failed, a green dot while an agent works on it, a role
   badge and a state badge (coloured by state), `test: <state>` when its merge is
   tested (with the green dot while the test runs), the task's repo when it isn't
-  the project, and in All the project's name.
+  the project, and in All the project's name. A held task has a "held" badge
+  (`ansi3`, why in its tooltip) and an archived one an "archived" badge, in the
+  Graph too: with "All tasks" on, an ended task that `aq status --json` does not list.
 - **An opened row**, on `raised`: the plan changes, the facts that are set (Ready,
   Held with who, when and why, Merge test, Commits as short ids, Workdir, GPUs, Retry
   note, Accepted), its task set when that set has no group of its own, links to the
   task's files (Card, Result, Review, Finding check, Acceptance, Analysis), "Go to <agent>"
-  or "Go to FAIL-<id>", why the task is in its state (`ansi3`, when aq gives a
-  reason: a proposed drop, a failure, a rejection, ...), and the buttons its state
-  allows. A failed command's error output shows under the row on an `ansi1` tint.
+  or "Go to FAIL-<id>", "Go to card reviewer" while the task is in a card review,
+  why the task is in its state (`ansi3`, when aq gives a reason: a proposed drop, a
+  failure, a rejection, ...), and the buttons its state allows. A failed command's error output shows under the row on an `ansi1` tint.
   A blocked task shows its reason under its row, opened or not. The task opened in
   the Graph shows the same.
 - **Search**, above the Graph: a 22px field on `raised`, with `2/5` (the match the

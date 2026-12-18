@@ -18,8 +18,11 @@
 // Groups: Needs you, Blocked (with its reason), To review (auto-approved), Ready, one per task set, Set review,
 // In progress, Drafts, Done (folded). A row: id, title, role
 // and state, failures; a click opens it: the plan changes, the task's files (in
-// Preview), the agent working on it or its FAIL-<id> tab, and the buttons its
+// Preview), the agent working on it or its FAIL-<id> tab, the card reviewer of a task in a
+// card review (`set_review_terminal`), and the buttons its
 // state allows. A command that fails shows its error output under the row.
+// A row, opened or not, marks a held task (`held`, why in the tooltip) and an archived one
+// (`archived`; in the graph with "All tasks" on, an ended task that `status` does not list).
 // Task sets (design agent_workflow.zh 2.23, decisions 221, 235): a set of `sets` of `aq status --json`
 // with more than one card is a group and its cards show only there (but for one to review, which stays
 // in To review). A one-card set shows in its card's opened row. A set with `stages` (queue_panel.zh 2.3
@@ -37,7 +40,8 @@
 // has one. A blocked task shows it under its row, opened or not (`blocked_reason` with an aq whose
 // status has no `reason`).
 // The panel's top, from the top (queue_panel.zh 2.3 item 1):
-// 1. "Queue", the project you're in, whether its daemon runs, its last tick (red when it failed), the
+// 1. "Queue", the project you're in, its id prefix (`id_prefix`, when it has one), whether its daemon
+//    runs and whether it was stopped (`stopped`), its last tick (red when it failed), the
 //    counts of the groups, the tokens used and the lowest free space.
 // 2. Its switches, in the order of the work: auto_ready, auto_impl, auto_decide, auto_merge and
 //    merge_test (turning auto_impl or auto_decide on takes a second click; off takes one), each an
@@ -47,6 +51,8 @@
 //    while it is on also since when and, with a limit, when it ends (`auto_impl_since` plus the limit);
 //    why it stopped itself.
 // 4. The confirms, the password box and a command's error output, each under the line it belongs to.
+//    Then the queue's goal, when it has one: its text, its state (with why it is paused), how often
+//    design is reminded and when it last was.
 // 5. Messages for design (decision 213), one line, only while some wait: the count of each kind
 //    (`messages.waiting` of `aq status --json`; a click on a kind shows its texts), then Send
 //    (`aq inbox --send`), Dismiss (`aq inbox --dismiss`) and the auto_messages switch
@@ -253,6 +259,19 @@ function setParts(set) {
   return [["id", set.id], ["kind", set.kind], ["machine", set.machine], ["slot", slot], ["branch", set.branch],
     ["cards", `${set.cards.length} cards`]].filter(([, text]) => text);
 }
+// The queue's goal as the header says it, from `project.goal`: { text, state, every }; null without one.
+function goalLine(goal, now = new Date()) {
+  if (!goal) return null;
+  return {
+    text: goal.goal,
+    state: goal.pause_reason ? `${goal.state} (${goal.pause_reason})` : goal.state,
+    every: `every ${goal.interval_min} min · last reminded ${fmtClock(goal.last_kick, now) || "never"}`,
+  };
+}
+// The graph's rows carry no `archived`. With "All tasks" on (`all`), an ended task that `tasks` of
+// `aq status --json` does not list is an archived one: status, asked without --all, lists the others.
+const ENDED_STATES = new Set(["merged", "dropped", "reverted", "verified", "reviewed"]);
+const archivedRow = (row, tasks, all) => Boolean(all) && ENDED_STATES.has(row.status) && !tasks.some((x) => x.id === row.id);
 // A commit as `aq status` gives it, short.
 const shortId = (commit) => String(commit ?? "").slice(0, 8);
 // An ISO time as this computer's MM-DD HH:MM; anything else as it is; "" for none.
@@ -1217,6 +1236,13 @@ export default class Queue extends View {
         link(`session-${key}-${a.agent}`, sessionText(a), () => this.goTerminal(a.terminal))))))
       .when(Boolean(set.waits), (el) => el.child(div().text_size(10.5).text_color(t.ansi3).whitespace_normal().child(`waits for: ${set.waits}`)));
 
+    // A row's marks: held, with why in the tooltip, and archived.
+    const marksOf = (task, key) => [
+      ...(task.held ? [div().id(`held-${key}`).flex_none().when(Boolean(task.held.reason), (el) => el.tooltip(task.held.reason))
+        .child(badge("held", t.ansi3))] : []),
+      ...(task.archived ? [badge("archived")] : []),
+    ];
+
     // The buttons a state allows (only on the opened row).
     const buttons = ({ task, folder, project }) => {
       const id = task.id, busy = this.busy.has(`${folder}|${id}`);
@@ -1261,6 +1287,7 @@ export default class Queue extends View {
       const resolverCard = resolver?.files?.card;
       const facts = taskFacts(task);
       const set = r.inSet ? null : setOf(this.projects[r.folder]?.data, task);
+      const cardReviewer = task.set_review_terminal;
       return v_flex().px(10).pb(8).gap(6)
           .when(Boolean(task.plan_delta), (el) => el.child(div().px(8).py(6).rounded(6).bg(t.background).text_size(11.5).line_height("16px")
             .text_color(t.muted).whitespace_normal().child(task.plan_delta)))
@@ -1283,7 +1310,8 @@ export default class Queue extends View {
               : div().text_color(t.foreground).child(`${resolver.id}${resolver.status ? ` (${resolver.status})` : ""}`))))
           .when(files.length > 0, (el) => el.child(h_flex().flex_wrap().gap(2)
             .children(files.map(([k, path]) => link(`file-${key}-${k}`, FILE_LABELS[k] ?? k, () => this.openInObsidian(path))))))
-          .when(Boolean(agent) || Boolean(fail), (el) => el.child(h_flex().flex_wrap().gap(2)
+          .when(Boolean(agent) || Boolean(fail) || Boolean(cardReviewer), (el) => el.child(h_flex().flex_wrap().gap(2)
+            .when(Boolean(cardReviewer), (el) => el.child(link(`card-reviewer-${key}`, `Go to card reviewer (${cardReviewer})`, () => this.goTerminal(cardReviewer))))
             .when(Boolean(agent), (el) => el.child(link(`agent-${key}`, `Go to ${agent.field.replace("_", " ")} (${agent.terminal})`, () => this.goTerminal(agent.terminal))))
             .when(Boolean(fail), (el) => el.child(link(`fail-${key}`, `Go to ${FAIL}${task.id}`, () => this.goTab(fail))))))
           .when(this.revertPlan?.key === key, (el) => el.child(v_flex().gap(1).px(8).py(5).rounded(6).bg(t.ansi1 + "1f").text_size(11.5).line_height("16px").text_color(t.ansi1)
@@ -1326,6 +1354,7 @@ export default class Queue extends View {
           .when(Boolean(r.staged && task.expedited), (el) => el.child(badge("↑")))
           .when(!r.staged && Boolean(machine), (el) => el.child(badge(machine)))
           .child(badge(task.status ?? "?", ...statusColor(task.status)))
+          .children(marksOf(task, key))
           .when(conflict, (el) => el.child(badge("merge conflict", t.ansi1)))
           .when(!r.staged && Boolean(task.merge_test), (el) => el.child(badge(`test: ${task.merge_test}`, testColor(testState(task.merge_test)))))
           .when(Boolean(repo), (el) => el.child(div().flex_none().max_w(80).truncate().text_size(10.5).text_color(t.dim).child(repo)))
@@ -1445,6 +1474,7 @@ export default class Queue extends View {
         .child(h_flex().flex_none().h(ROW).children(cells))
         .child(div().flex_none().text_size(11.5).text_color(t.dim).child(g.label ?? g.id))
         .child(badge(g.status ?? "?", ...statusColor(g.status)))
+        .when(archivedRow(g, this.projects[folder]?.data?.tasks ?? [], this.graphs[folder]?.all), (el) => el.child(badge("archived")))
         .child(div().id(`graph-title-${folder}|${g.id}`).flex_1().min_w(0).truncate().text_size(12.5).tooltip(g.title ?? g.id).child(g.title || g.id))
         .when(hidden.length > 0, (el) => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child(`dep ${hidden.join(", ")} (not shown)`)))
         .child(bracket)
@@ -1465,13 +1495,15 @@ export default class Queue extends View {
           // The selected task's detail sits above the graph (decision 169): the list's opened-row content.
           const sel = this.graphOpen[f], g = sel == null ? null : rows2.find((x) => x.id === sel);
           if (g) {
-            const tasks = this.projects[f]?.data?.tasks ?? [], key = `${f}|${g.id}`, task = tasks.find((x) => x.id === g.id) ?? g;
+            const tasks = this.projects[f]?.data?.tasks ?? [], key = `${f}|${g.id}`;
+            const task = tasks.find((x) => x.id === g.id) ?? { ...g, archived: archivedRow(g, tasks, gr.all) };
             const err = this.errors[key];
             blocks.push(v_flex().id(`graph-detail-${key}`).mx(8).mt(4).rounded(8).bg(t.raised)
               .child(h_flex().min_h(28).px(8).gap(7).items_center()
                 .child(div().flex_none().text_size(11.5).text_color(t.dim).child(g.label ?? g.id))
                 .child(div().flex_1().min_w(0).truncate().text_size(12.5).child(g.title || g.id))
                 .child(badge(g.status ?? "?", ...statusColor(g.status)))
+                .children(marksOf(task, `graph|${key}`))
                 .when(Boolean(task.merge_test), (el) => el.child(badge(`test: ${task.merge_test}`, testColor(testState(task.merge_test))))))
               .when(task.status === "blocked", (el) => el.child(div().px(8).pb(5).pl(30).text_size(11.5).line_height("16px")
                 .text_color(reasonOf(task) ? t.ansi3 : t.dim).whitespace_normal().child(reasonOf(task) || "no reason given")))
@@ -1723,6 +1755,7 @@ export default class Queue extends View {
     const counts = GROUPS.filter(([k]) => k !== "done").map(([k, label]) => [states.filter((s) => s === k).length, label])
       .filter(([n]) => n > 0).map(([n, label]) => `${n} ${label.toLowerCase()}`);
     const tick = headP?.last_tick?.time ? headP.last_tick : null;
+    const goal = goalLine(headP?.goal);
     const impl = headP ? autoImplLine(headP) : null;
     // What belongs under a line of the header: its confirms, the password box and a command's error
     // output. at null: the password box of a button that is not in the header (a row's, the footer's).
@@ -1747,8 +1780,10 @@ export default class Queue extends View {
         .child(h_flex().id("header-queue").flex_wrap().min_h(42).flex_none().px(14).py(4).gap(6).items_center()
           .child(div().font_semibold().child("Queue"))
           .when(Boolean(headP), (el) => el.child(div().flex_none().max_w(120).truncate().text_size(11.5).text_color(t.muted).child(this.name(this.here))))
+          .when(Boolean(headP?.id_prefix), (el) => el.child(div().id("header-prefix").flex_none().text_size(10.5).text_color(t.dim).child(`prefix ${headP.id_prefix}-`)))
           .when(typeof headP?.running === "boolean", (el) => el.child(div().flex_none().text_size(10.5).text_color(headP.running ? t.dim : t.ansi1)
             .child(headP.running ? "daemon running" : "daemon not running")))
+          .when(Boolean(headP?.stopped), (el) => el.child(div().id("header-stopped").flex_none().text_size(10.5).text_color(t.ansi1).child("stopped (aq queue stop)")))
           .when(Boolean(tick), (el) => el.child(div().flex_none().text_size(10.5).text_color(tick.ok === false ? t.ansi1 : t.dim)
             .child(`tick ${fmtClock(tick.time)} ${tick.ok === false ? "failed" : "ok"}`)))
           .children(counts.map((c) => badge(c)))
@@ -1777,6 +1812,11 @@ export default class Queue extends View {
         // 4: what belongs under the lines above (the switches' is under them).
         .children(under("hours"))
         .children(under(null))
+        .when(Boolean(goal), (el) => el.child(v_flex().id("header-goal").px(14).pb(8).gap(3)
+          .child(div().text_size(11.5).line_height("16px").whitespace_normal().child(`goal: ${goal.text}`))
+          .child(h_flex().flex_wrap().gap(6).items_center().text_size(10.5).text_color(t.dim)
+            .child(badge(goal.state, headP.goal.state === "active" ? t.ansi2 : t.ansi3))
+            .child(div().child(goal.every)))))
         // 5: the messages for design.
         .when(Boolean(msgs) && msgs.count > 0, (el) => el.child(messagesBlock(this.here, msgs, Boolean(headP.auto_messages))))
         .children(under("messages")))
