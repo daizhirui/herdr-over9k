@@ -141,7 +141,9 @@ a 10px radius. Colours are theme names.
   `merged.json` is there, the queue has not been started and no `aq` is run for it.
 - **What it shows** comes from `aq status --json` and `disk_watch check --json`.
   It reads them again when the notes vault's `tasks/`, `results/` or `review/`
-  change (`watchFolder`), and every 30 seconds; disk space every minute.
+  change (`watchFolder`), and every 30 seconds; disk space every minute. Whether
+  `aq queue run` is running (the footer) is also asked every 5 seconds, with
+  `aq queue running`, which exits 0 or 1.
 - **Why a task is in its state** is `reason` of the task in `aq status --json`; with an
   `aq` whose status has no `reason`, a blocked task shows its `blocked_reason`.
 - **Search** looks in the graph that is shown: a text matches a task's id (`t238`, `238`),

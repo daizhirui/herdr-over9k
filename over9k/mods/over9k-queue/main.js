@@ -192,6 +192,12 @@ const diskWatch = (folder, machine, args, opts = {}) => (machine
 
 const parse = (text) => { try { return JSON.parse(text); } catch { return null; } };
 const errText = (r, fallback) => ((r?.stderr ?? "").trim() || (r?.stdout ?? "").trim() || fallback);
+// What `aq queue running` said: true or false; undefined for an answer that says neither (a failed or timed-out check,
+// an `aq` without the command).
+const runningOf = (r) => {
+  const said = (r?.stdout ?? "").trim();
+  return r?.code === 0 && said === "running" ? true : r?.code === 1 && said === "not running" ? false : undefined;
+};
 
 // Where each state shows. A verified impl task waits for Keep only when the
 // project doesn't merge on its own (auto_merge off); exp tasks end at verified,
@@ -614,8 +620,8 @@ export default class Queue extends View {
     if (!folder || checking() || this.runningBusy || !this.projects[folder]?.data?.project) return;
     this.runningBusy = true;
     try {
-      const r = await aq(folder, ["status", "--json"], { timeout: 20000 }).catch(() => null);
-      const running = r?.code === 0 ? parse(r.stdout)?.project?.running : undefined;
+      const r = await aq(folder, ["queue", "running"], { timeout: 20000 }).catch(() => null);
+      const running = runningOf(r);
       const p = this.projects[folder]; // load() may have replaced it
       if (this.here !== folder || !p?.data?.project || typeof running !== "boolean") return;
       p.data.project.running = running;
