@@ -64,7 +64,7 @@ a 10px radius. Colours are theme names.
   - **A task set** with more than one card: a head, then its cards below it, indented.
     The head, from the top: "ts164 · impl · mac · slot-1 · task/ts164 · 3 cards" (the
     id semibold; the slot's folder name, its full path in the tooltip) and where the
-    set is (a badge: running, waiting, code review, merge conflict, ...); **the
+    set is (a badge: running, waiting, code review, merge conflict, merge test failed, ...); **the
     stages** as a strip of steps in the order of the flow (grey not reached, `ansi4`
     running, `ansi2` passed, `ansi1` failed with why in the tooltip, faint and struck
     through skipped; "×n" when it ran more than once); **the sessions** (card
@@ -112,7 +112,7 @@ a 10px radius. Colours are theme names.
   a model without a price says "no price", and no cost or percent counts it. "Last
   24 hours" limits it to the last day.
 - **Footer**, with a 1px `border` above: "aq queue run is running" / "is not
-  running" (with Start), folding open to each machine's volumes (free space
+  running" (with Start) "· checked 3s ago" (since the panel last looked), folding open to each machine's volumes (free space
   per path), the agent folders' sizes, "Start disk_watch" when it isn't running,
   and Clean temp files.
 

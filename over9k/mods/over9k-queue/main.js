@@ -204,6 +204,8 @@ const GROUPS = [
 // isn't over yet): then design has written it and the task stays where it was.
 const isOver = (task) => task.status === "merged" || task.status === "dropped" || task.status === "reverted";
 const endedAt = (task) => Date.parse(task.ended_at ?? "") || 0;
+// What merge_conflict stands for, as `aq status` says it: a merge test that failed has no conflict files.
+const mergeFailureText = (task) => (task.merge_failure === "tests" ? "merge test failed" : "merge conflict");
 // Decision 156: the Done group lists the newest first: ids compared by their number (t9 < t10), not as text.
 const idNum = (task) => Number(String(task.id ?? "").replace(/\D+/g, "")) || 0;
 function groupOf(task, project, tasks = []) {
@@ -1211,7 +1213,7 @@ export default class Queue extends View {
       .when(set.agents?.length > 0, (el) => el.child(h_flex().flex_wrap().gap(2).children(set.agents.map((a) =>
         link(`set-agent-${key}-${a.agent}`, `${a.agent.replace(/_/g, " ")} (${a.terminal})`, () => this.goTerminal(a.terminal))))))
       .when(Boolean(set.waits), (el) => el.child(div().text_color(t.ansi3).whitespace_normal().child(`waits for: ${set.waits}`)));
-    const setColor = (s) => ({ "merge conflict": [t.ansi1], "review failed": [t.ansi1], waiting: [t.ansi3], proposed: [t.ansi3], "proposed-drop": [t.ansi3], passed: [t.muted], approved: [t.ansi4, "border"], verified: [t.ansi2, "border"] }[s] ?? [t.ansi4]);
+    const setColor = (s) => ({ "merge conflict": [t.ansi1], "merge test failed": [t.ansi1], "review failed": [t.ansi1], waiting: [t.ansi3], proposed: [t.ansi3], "proposed-drop": [t.ansi3], passed: [t.muted], approved: [t.ansi4, "border"], verified: [t.ansi2, "border"] }[s] ?? [t.ansi4]);
     // A step of a set's strip: filled while running, passed or failed; grey when not reached.
     const step = (key, s) => {
       const color = { running: t.ansi4, passed: t.ansi2, failed: t.ansi1 }[s.state];
@@ -1355,7 +1357,7 @@ export default class Queue extends View {
           .when(!r.staged && Boolean(machine), (el) => el.child(badge(machine)))
           .child(badge(task.status ?? "?", ...statusColor(task.status)))
           .children(marksOf(task, key))
-          .when(conflict, (el) => el.child(badge("merge conflict", t.ansi1)))
+          .when(conflict, (el) => el.child(badge(mergeFailureText(task), t.ansi1)))
           .when(!r.staged && Boolean(task.merge_test), (el) => el.child(badge(`test: ${task.merge_test}`, testColor(testState(task.merge_test)))))
           .when(Boolean(repo), (el) => el.child(div().flex_none().max_w(80).truncate().text_size(10.5).text_color(t.dim).child(repo)))
           .when(this.mode === "all", (el) => el.child(div().flex_none().max_w(90).truncate().text_size(10.5).text_color(t.muted).child(this.name(folder)))))
@@ -1553,7 +1555,7 @@ export default class Queue extends View {
             cx.notify();
           })
           .child(svg(`mods/workspace-chrome/chevron-${this.footerOpen ? "down" : "right"}.svg`).size(11).flex_none().text_color(t.dim))
-          .child(div().flex_1().text_size(11.5).text_color(t.muted).child(proj ? `aq queue run is ${proj.running ? "running" : "not running"}${hereP.checkedAt ? ` · ${Math.max(0, Math.floor((Date.now() - hereP.checkedAt) / 1000))}s ago` : ""}` : "Queue and disks"))
+          .child(div().flex_1().text_size(11.5).text_color(t.muted).child(proj ? `aq queue run is ${proj.running ? "running" : "not running"}${hereP.checkedAt ? ` · checked ${Math.max(0, Math.floor((Date.now() - hereP.checkedAt) / 1000))}s ago` : ""}` : "Queue and disks"))
           .when(Boolean(proj) && !proj.running, (el) => el.child(button("aq-ensure", "Start", (cx) => this.startQueue(this.here, cx), t.accent))))
         .when(Boolean(this.footerMsg), (el) => el.child(div().text_size(11).text_color(t.ansi1).whitespace_normal().child(this.footerMsg)))
         .when(this.footerOpen && Boolean(qf), (el) => el.child(v_flex().id("footer-body").max_h(260).overflow_y_scrollbar()
