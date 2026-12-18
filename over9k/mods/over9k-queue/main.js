@@ -13,10 +13,20 @@
 // and the one you're in; each row names its project). The config's values are read
 // from `.aq_config/merged.json`, which aq writes (decision 189); while a project has
 // no merged.json, the panel says its queue has not been started and runs no aq for it.
-// Groups: Needs you, Blocked (with its reason), To review (auto-approved), Set review, In progress, Drafts, Done (folded). A row: id, title, role
-// and state, failures; a click opens it: the plan delta, the task's files (in
+// Groups: Needs you, Blocked (with its reason), To review (auto-approved), Ready, one per task set, Set review,
+// In progress, Drafts, Done (folded). A row: id, title, role
+// and state, failures; a click opens it: the plan changes, the task's files (in
 // Preview), the agent working on it or its FAIL-<id> tab, and the buttons its
 // state allows. A command that fails shows its error output under the row.
+// Task sets (design agent_workflow.zh 2.23, decisions 221, 235): a set of `sets` of `aq status --json`
+// with more than one card is a group (its id, state, machine, slot, branch, agents and what it waits
+// for) and its cards show only there (but for one to review, which stays in To review). A one-card
+// set's facts show in its card's opened row. Ready: drafts design marked `ready` that are in no set;
+// while `auto_ready` is off its head says that they wait for it. An aq without `sets`: no such groups.
+// What else aq knows (queue_panel.zh 2.3 item 7), each only when the field is there: a task's
+// `merge_test` on its row, the last test of each integration branch and the slots that are not set up
+// above the tabs; `ready`, `held`, `commits`, `workdir`, `run_gpus`, `retry_note` and `accepted_at` in
+// the opened row; `last_tick` and `auto_impl_since` beside auto_impl.
 // Why: an opened task shows `reason` of `aq status --json` above its buttons, in every state that
 // has one. A blocked task shows it under its row, opened or not (`blocked_reason` with an aq whose
 // status has no `reason`).
@@ -25,9 +35,11 @@
 // tasks it holds up, and how to release it.
 // Versions (decision 196): while `cli` of a shown project's `aq status --json` is not CLI, a banner
 // above the tabs says which side is out of date (no `cli`: aq is). The buttons stay usable.
-// Header: for the project you're in, auto_impl, auto_decide and auto_merge switches
+// Header: for the project you're in, auto_ready, auto_impl, auto_decide, auto_merge and merge_test switches
 // (turning auto_impl or auto_decide on takes a second click; off takes one) and an
-// auto_impl max-hours box, each an `aq queue set`, and a mark when auto_impl stopped itself.
+// auto_impl max-hours box, each an `aq queue set`, and a mark when auto_impl stopped itself. A switch
+// is green when on and muted when off. merge_test is greyed out while the config has no test command;
+// auto_ready and merge_test are hidden with an aq that has no such field.
 // Messages for design (decision 213): under the header's switches, for the project you're in, the
 // count of each kind of waiting message (`messages.waiting` of `aq status --json`; a click on a kind
 // shows its texts), then Send (`aq inbox --send`), Dismiss (`aq inbox --dismiss`) and the auto_messages
@@ -48,8 +60,8 @@
 // has an All checkbox and `Accept selected (N)` (off at 0), which runs one
 // `aq task accept <id>...` per project with every ticked task. After a refresh a task no longer in
 // To review is un-ticked.
-// User-only buttons (approve, reject, keep, drop, accept, revert, the auto_impl / auto_decide / auto_merge / max-hours /
-// auto_messages switches, Send, Dismiss, Start) need an admin grant (decisions 66–72): with none that is still
+// User-only buttons (approve, reject, keep, drop, accept, revert, the auto_ready / auto_impl / auto_decide / auto_merge /
+// merge_test / max-hours / auto_messages switches, Send, Dismiss, Start) need an admin grant (decisions 66–72): with none that is still
 // valid, the panel first asks for the aq password in a box under the header (shown
 // as dots; closed after 60s with no input, and the command is not run). The password
 // goes to `aq admin --issue-token --password-file <file>` through a 0600 file in a
@@ -162,7 +174,7 @@ const errText = (r, fallback) => ((r?.stderr ?? "").trim() || (r?.stdout ?? "").
 
 // Where each state shows. A verified impl task waits for Keep only when the
 // project doesn't merge on its own (auto_merge off); exp tasks end at verified,
-// review tasks at reviewed.
+// review and analysis tasks at reviewed (decision 222).
 const GROUPS = [
   ["need", "Needs you"], ["blocked", "Blocked"], ["review", "To review (auto-approved)"], ["setreview", "Set review"], ["active", "In progress"], ["draft", "Drafts"], ["done", "Done"],
 ];
@@ -182,10 +194,65 @@ function groupOf(task, project, tasks = []) {
   if (s === "verified" && task.role !== "exp" && task.merge_conflict && !task.resolved_by
     && !tasks.some((x) => x.resolves === task.id && !isOver(x))) return "need";
   if (s === "verified") return task.role === "exp" ? "done" : project?.auto_merge ? "active" : "need";
-  if (s === "reviewed" && task.role === "review") return "done";
+  if (s === "reviewed" && (task.role === "review" || task.role === "analysis")) return "done";
   if (s === "draft" || s === "rejected") return "draft";
   if (s === "merged" || s === "dropped" || s === "reverted") return "done";
   return "active"; // approved, running, submitted, reviewed, rework
+}
+// Decision 235: a card design marked ready (`aq task ready`) that is in no task set yet.
+const isReady = (task) => task.ready === true && !task.set_id && task.status === "draft" && !task.to_review;
+// The task set of `aq status --json`'s `sets` the task is a card of, or null.
+const setOf = (data, task) => data?.sets?.find((s) => s.id === task.set_id && s.cards?.includes(task.id)) ?? null;
+// Where the list's rows go, from [[folder, aq status --json]]: a set with more than one card takes
+// its cards (a card to review stays in To review, which accepts them together), a ready card goes to
+// Ready, any other to the group of its state. { groups: {key: rows}, ready: rows, sets: [{ folder, set, rows }] }
+function layoutRows(shown) {
+  const groups = Object.fromEntries(GROUPS.map(([k]) => [k, []]));
+  const ready = [], sets = [];
+  for (const [folder, data] of shown) {
+    const tasks = data?.tasks ?? [];
+    const row = (task) => ({ task, folder, project: data.project, tasks });
+    const taken = new Set();
+    for (const set of data?.sets ?? []) {
+      if (!(set.cards?.length > 1)) continue;
+      const cards = set.cards.map((id) => tasks.find((x) => x.id === id)).filter((x) => x && !x.to_review);
+      if (!cards.length) continue;
+      for (const card of cards) taken.add(card.id);
+      sets.push({ folder, set, rows: cards.map((card) => ({ ...row(card), inSet: true })) });
+    }
+    for (const task of tasks) {
+      if (taken.has(task.id)) continue;
+      (isReady(task) ? ready : groups[groupOf(task, data.project, tasks)]).push(row(task));
+    }
+  }
+  return { groups, ready, sets };
+}
+// A commit as `aq status` gives it, short.
+const shortId = (commit) => String(commit ?? "").slice(0, 8);
+// An ISO time as this computer's MM-DD HH:MM; anything else as it is; "" for none.
+function fmtTime(time) {
+  if (!time) return "";
+  const d = new Date(time), two = (n) => String(n).padStart(2, "0");
+  if (Number.isNaN(d.getTime())) return String(time);
+  return `${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`;
+}
+// A merge test's state: a task's `merge_test` ("waiting", "testing", "passed" or "<branch> fails its
+// tests") or the `state` of a branch's ("waiting", "running", "passed", "failed").
+const testState = (s) => (s === "testing" || s === "running" ? "running" : s === "passed" ? "passed"
+  : s === "failed" || /\bfails\b/.test(s) ? "failed" : "waiting");
+// What an opened task shows of the facts of `aq status --json`: [label, value], those that are there.
+function taskFacts(task) {
+  const held = task.held ? [task.held.by && `by ${task.held.by}`, fmtTime(task.held.at), task.held.reason].filter(Boolean).join(" · ") || "yes" : null;
+  return [
+    ["Ready", task.ready ? "yes" : null],
+    ["Held", held],
+    ["Merge test", task.merge_test],
+    ["Commits", task.commits?.map(shortId).join(", ")],
+    ["Workdir", task.workdir],
+    ["GPUs", task.run_gpus?.join(", ")],
+    ["Retry note", task.retry_note],
+    ["Accepted", fmtTime(task.accepted_at)],
+  ].filter(([, value]) => value);
 }
 // Decision 146: a task of a task set shows as <set_id>-<task_id>; commands still take the task id.
 const shownId = (task) => (task.set_id ? `${task.set_id}-${task.id}` : task.id);
@@ -843,8 +910,9 @@ export default class Queue extends View {
     this.setOption(folder, ["queue", "set", "auto_decide", "on"], cx);
   }
 
-  toggleAutoMerge(folder, on, cx) {
-    this.setOption(folder, ["queue", "set", "auto_merge", on ? "off" : "on"], cx);
+  // auto_ready, auto_merge and merge_test take one click either way.
+  toggle(folder, key, on, cx) {
+    this.setOption(folder, ["queue", "set", key, on ? "off" : "on"], cx);
   }
 
   // Enter in the max-hours box: a positive number sets the limit, empty clears it.
@@ -941,8 +1009,7 @@ export default class Queue extends View {
     // All: pinned projects with a queue, and the one you're in.
     const shownFolders = this.shownFolders();
     const rows = shownFolders.flatMap((f) => (this.projects[f]?.data?.tasks ?? []).map((task, _i, all) => ({ task, folder: f, project: this.projects[f].data.project, tasks: all })));
-    const groups = Object.fromEntries(GROUPS.map(([k]) => [k, []]));
-    for (const r of rows) groups[groupOf(r.task, r.project, r.tasks)].push(r);
+    const { groups, ready, sets } = layoutRows(shownFolders.map((f) => [f, this.projects[f]?.data]));
     const errorsShown = shownFolders.filter((f) => this.projects[f]?.error);
     // The header's switches: the project you're in, when it has a queue.
     const headP = hereP?.data?.project ?? null;
@@ -978,6 +1045,17 @@ export default class Queue extends View {
       .on_click((_e, cx) => { cx.stop_propagation(); fn(cx); cx.notify(); }).child(on ? "✓" : "");
     const link = (id, label, fn) => div().id(id).px(5).py(1).rounded(4).cursor_pointer().text_size(11.5).text_color(t.accent)
       .hover((s) => s.bg(t.hover)).on_click((_e, cx) => { cx.stop_propagation(); fn(); }).child(label);
+    // An on/off switch of the header: green when on, muted when off (ansi3 while it asks for a second click).
+    const toggle = (id, key, on, fn, armed) => button(id, `${key}: ${on ? "on" : "off"}`, fn, armed ? t.ansi3 : on ? t.ansi2 : t.muted);
+    const dot = () => div().flex_none().size(6).rounded(3).bg(t.ansi2); // at work now
+    const testColor = (state) => ({ running: t.ansi4, passed: t.ansi2, failed: t.ansi1 }[state] ?? t.muted);
+    // Where a task set is: its slot, branch, agents and what it waits for.
+    const setBody = (set, key) => v_flex().gap(1).text_size(10.5).line_height("15px").text_color(t.dim)
+      .when(Boolean(set.slot), (el) => el.child(div().whitespace_normal().child(`slot ${set.slot}`)))
+      .when(Boolean(set.branch), (el) => el.child(div().whitespace_normal().child(`branch ${set.branch}`)))
+      .when(set.agents?.length > 0, (el) => el.child(h_flex().flex_wrap().gap(2).children(set.agents.map((a) =>
+        link(`set-agent-${key}-${a.agent}`, `${a.agent.replace(/_/g, " ")} (${a.terminal})`, () => this.goTerminal(a.terminal))))))
+      .when(Boolean(set.waits), (el) => el.child(div().text_color(t.ansi3).whitespace_normal().child(`waits for: ${set.waits}`)));
 
     // The buttons a state allows (only on the opened row).
     const buttons = ({ task, folder, project }) => {
@@ -1009,7 +1087,8 @@ export default class Queue extends View {
     };
 
     // What an opened task shows (the list's expanded row, and the graph's selected task, decision 169):
-    // plan delta, usage, conflicts, links, agent / fail jumps, the revert plan and the state's buttons.
+    // plan changes, usage, the facts aq has, its task set (unless the list shows it under that set's
+    // head), conflicts, links, agent / fail jumps, the revert plan and the state's buttons.
     const detail = (r, key) => {
       const { task, tasks } = r;
       const agent = agentOf(task), fail = task.status === "failed" ? this.failTab(task.id) : null;
@@ -1020,11 +1099,20 @@ export default class Queue extends View {
       const conflictFiles = Array.isArray(task.conflict_files) ? task.conflict_files : [];
       const resolver = conflict ? resolverOf(task, tasks) : null;
       const resolverCard = resolver?.files?.card;
+      const facts = taskFacts(task);
+      const set = r.inSet ? null : setOf(this.projects[r.folder]?.data, task);
       return v_flex().px(10).pb(8).gap(6)
           .when(Boolean(task.plan_delta), (el) => el.child(div().px(8).py(6).rounded(6).bg(t.background).text_size(11.5).line_height("16px")
             .text_color(t.muted).whitespace_normal().child(task.plan_delta)))
           .when(Boolean(task.usage), (el) => el.child(div().id(`usage-${key}`).text_size(11).text_color(t.dim)
             .tooltip(Object.entries(task.usage).map(([m, u]) => `${m}: ${usageLine(usageSum({ [m]: u }))}`).join("\n")).child(`Usage · ${usageLine(usageSum(task.usage))}`)))
+          .when(facts.length > 0, (el) => el.child(v_flex().gap(1).text_size(11).line_height("15px")
+            .children(facts.map(([label, value]) => h_flex().gap(6).items_start()
+              .child(div().flex_none().w(68).text_color(t.dim).child(label))
+              .child(div().flex_1().min_w(0).whitespace_normal().text_color(label === "Held" ? t.ansi3 : t.muted).child(value))))))
+          .when(Boolean(set), (el) => el.child(v_flex().gap(1)
+            .child(div().text_size(11).text_color(t.muted).child(["Task set", set.id, "·", set.state, set.machine ? `· ${set.machine}` : ""].join(" ").trim()))
+            .child(setBody(set, key))))
           .when(conflict && conflictFiles.length > 0, (el) => el.child(v_flex().gap(1).text_size(11).text_color(t.ansi1)
             .child(div().child("Conflicting files"))
             .children(conflictFiles.map((f, i) => div().id(`cf-${key}-${i}`).pl(8).truncate().text_color(t.muted).child(String(f))))))
@@ -1070,11 +1158,12 @@ export default class Queue extends View {
           .child(div().flex_1().min_w(0).truncate().text_size(12.5).child(task.title || task.id))
           .when(Boolean(task.set_review_state) && task.set_review_round != null, (el) => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child(`round ${task.set_review_round}`)))
           .when(task.fails > 0, (el) => el.child(div().flex_none().text_size(10.5).text_color(t.ansi1).child(`×${task.fails}`)))
-          .when(Boolean(agent) && !opened, (el) => el.child(div().flex_none().size(6).rounded(3).bg(t.ansi2)))
+          .when((Boolean(agent) && !opened) || testState(task.merge_test) === "running", (el) => el.child(dot()))
           .child(badge(`${task.expedited ? "↑" : ""}${task.role ?? "?"}`))
           .when(Boolean(machine), (el) => el.child(badge(machine)))
           .child(badge(task.status ?? "?", ...statusColor(task.status)))
           .when(conflict, (el) => el.child(badge("merge conflict", t.ansi1)))
+          .when(Boolean(task.merge_test), (el) => el.child(badge(`test: ${task.merge_test}`, testColor(testState(task.merge_test)))))
           .when(Boolean(repo), (el) => el.child(div().flex_none().max_w(80).truncate().text_size(10.5).text_color(t.dim).child(repo)))
           .when(this.mode === "all", (el) => el.child(div().flex_none().max_w(90).truncate().text_size(10.5).text_color(t.muted).child(this.name(folder)))))
         .when(task.status === "blocked", (el) => el.child(div().id(`why-${key}`).px(8).pb(5).pl(30).text_size(11.5).line_height("16px")
@@ -1103,6 +1192,35 @@ export default class Queue extends View {
           : div().id("accept-selected").h(22).px(8).flex_none().flex().items_center().rounded(5).border_1().border_color(t.border).text_size(11.5).text_color(t.dim).child("Accept selected (0)")));
       return [head, ...(folded ? [] : list.map(row))];
     };
+
+    // Ready: the cards design marked finished that no set has yet, before the sets (decision 235).
+    const readyBlock = () => {
+      if (!ready.length) return [];
+      const off = [...new Set(ready.filter((r) => r.project?.auto_ready === false).map((r) => r.folder))];
+      const head = h_flex().id("sec-ready").flex_wrap().min_h(26).mt(6).px(8).gap(7).items_center().text_size(11).text_color(t.dim)
+        .child(div().child("Ready")).child(div().text_color(t.muted).child(String(ready.length)))
+        .when(off.length > 0, (el) => el.child(div().text_color(t.ansi3)
+          .child(`waits for auto_ready (off)${this.mode === "all" ? ` in ${off.map((f) => this.name(f)).join(", ")}` : ""}`)));
+      return [head, ...ready.map(row)];
+    };
+    const setColor = (s) => ({ "merge conflict": [t.ansi1], "review failed": [t.ansi1], waiting: [t.ansi3], proposed: [t.ansi3], "proposed-drop": [t.ansi3], passed: [t.muted], approved: [t.ansi4, "border"], verified: [t.ansi2, "border"] }[s] ?? [t.ansi4]);
+    // A task set with more than one card: its head, then its cards, each with its own state.
+    const setBlock = ({ folder, set, rows: cards }) => {
+      const key = `${folder}|${set.id}`;
+      const head = v_flex().id(`set-${key}`).mt(6).px(8).py(3).gap(2)
+        .child(h_flex().gap(7).items_center().text_size(11)
+          .child(div().flex_none().font_semibold().text_color(t.foreground).child(set.id))
+          .child(badge(set.state, ...setColor(set.state)))
+          .when(Boolean(set.machine), (el) => el.child(badge(set.machine)))
+          .child(div().flex_1().min_w(0).text_color(t.dim).child(`${set.cards.length} cards`))
+          .when(this.mode === "all", (el) => el.child(div().flex_none().max_w(90).truncate().text_size(10.5).text_color(t.muted).child(this.name(folder)))))
+        .child(setBody(set, key));
+      return [head, v_flex().id(`set-cards-${key}`).pl(10).children(cards.map(row))];
+    };
+    // The list: the state groups, with Ready and the task sets after the ones that need you.
+    const listKids = () => GROUPS.flatMap(([k, label]) => (k === "setreview"
+      ? [...readyBlock(), ...sets.flatMap(setBlock), ...section(k, label)]
+      : section(k, label)));
 
     // Cards per day (decision 193): a folded block above the usage by role; open, it reads
 // `aq report stats --json --since 7d`: a stacked bar per day (created, dispatched, merged, failed or
@@ -1189,7 +1307,8 @@ export default class Queue extends View {
               .child(h_flex().min_h(28).px(8).gap(7).items_center()
                 .child(div().flex_none().text_size(11.5).text_color(t.dim).child(g.label ?? g.id))
                 .child(div().flex_1().min_w(0).truncate().text_size(12.5).child(g.title || g.id))
-                .child(badge(g.status ?? "?", ...statusColor(g.status))))
+                .child(badge(g.status ?? "?", ...statusColor(g.status)))
+                .when(Boolean(task.merge_test), (el) => el.child(badge(`test: ${task.merge_test}`, testColor(testState(task.merge_test))))))
               .when(task.status === "blocked", (el) => el.child(div().px(8).pb(5).pl(30).text_size(11.5).line_height("16px")
                 .text_color(reasonOf(task) ? t.ansi3 : t.dim).whitespace_normal().child(reasonOf(task) || "no reason given")))
               .child(detail({ task, folder: f, tasks, project: this.projects[f]?.data?.project }, key))
@@ -1348,6 +1467,31 @@ export default class Queue extends View {
       }));
     const mismatched = shownFolders.filter((f) => this.projects[f]?.data && this.projects[f].data.cli !== CLI);
 
+    // Decision 202: each machine with slots that are not set up, why, and the command to run.
+    const setupBanner = (folders) => v_flex().id("setup-banner").flex_none().max_h(160).overflow_y_scrollbar().px(8).pt(8).gap(6)
+      .children(folders.flatMap((f) => this.projects[f].data.slot_setup.map((m) => v_flex().id(`setup-${f}-${m.machine}`)
+        .px(10).py(7).gap(2).rounded(8).bg(t.ansi3 + "1f").border_1().border_color(t.ansi3).text_size(11.5).line_height("16px")
+        .child(div().font_semibold().text_color(t.ansi3).whitespace_normal()
+          .child(`⚠ ${this.mode === "all" ? `${this.name(f)}: ` : ""}Slots not set up on ${m.machine}`))
+        .children((m.slots ?? []).map((s, i) => div().id(`setup-${f}-${m.machine}-${i}`).whitespace_normal().child(`${s.slot}: ${s.why}`)))
+        .child(div().text_color(t.muted).whitespace_normal().child(`Run: ${m.command}`)))));
+    const unset = shownFolders.filter((f) => this.projects[f]?.data?.slot_setup?.length > 0);
+
+    // Decision 208: the last merge test of each integration branch itself.
+    const testsBanner = (folders) => v_flex().id("tests-banner").flex_none().max_h(120).overflow_y_scrollbar().px(8).pt(8).gap(4)
+      .children(folders.flatMap((f) => this.projects[f].data.merge_test.map((test) => {
+        const state = testState(test.state);
+        return v_flex().id(`test-${f}-${test.branch}`).px(10).py(4).gap(2).rounded(8).border_1().border_color(state === "failed" ? t.ansi1 : t.border)
+          .when(state === "failed", (el) => el.bg(t.ansi1 + "1f")).text_size(11.5).line_height("16px")
+          .child(h_flex().gap(6).items_center()
+            .when(state === "running", (el) => el.child(dot()))
+            .child(div().flex_1().min_w(0).truncate().text_color(t.muted)
+              .child(`${this.mode === "all" ? `${this.name(f)}: ` : ""}merge test · ${test.branch} @${shortId(test.commit)}`))
+            .child(div().flex_none().text_color(testColor(state)).child(String(test.state))))
+          .when(state === "failed" && Boolean(test.output), (el) => el.child(div().text_size(10.5).text_color(t.dim).whitespace_normal().child(`output: ${test.output}`)));
+      })));
+    const tested = shownFolders.filter((f) => this.projects[f]?.data?.merge_test?.length > 0);
+
     // Decision 213: the waiting messages for design, under the header's switches.
     const messagesBlock = (folder, msgs, on) => {
       const isOpen = (kind) => this.openKinds.has(`${folder}|${kind}`);
@@ -1370,7 +1514,7 @@ export default class Queue extends View {
         .child(h_flex().flex_wrap().gap(6).items_center()
           .child(act("send", "Send", t.accent))
           .child(act("dismiss", "Dismiss"))
-          .child(button("auto-messages-toggle", `auto_messages: ${on ? "on" : "off"}`, (cx) => this.setOption(folder, messageArgs("auto", on), cx))));
+          .child(toggle("auto-messages-toggle", "auto_messages", on, (cx) => this.setOption(folder, messageArgs("auto", on), cx))));
     };
     const msgs = headP ? messagesOf(hereP.data) : null;
 
@@ -1393,7 +1537,12 @@ export default class Queue extends View {
         .when(Boolean(query) && read && !matches.length, (el) => el.child(div().id("search-none").text_size(11).text_color(t.dim).whitespace_normal()
           .child(`No task matches "${query}".${this.graphAll ? "" : ' Tasks that ended earlier are hidden: the "All tasks" switch shows all.'}`)));
     };
-    const counts = GROUPS.filter(([k]) => k !== "done" && groups[k].length).map(([k, label]) => `${groups[k].length} ${label.toLowerCase()}`);
+    // The header counts every task by its state, also those shown under Ready or a task set.
+    const states = rows.map((r) => groupOf(r.task, r.project, r.tasks));
+    const counts = GROUPS.filter(([k]) => k !== "done").map(([k, label]) => [states.filter((s) => s === k).length, label])
+      .filter(([n]) => n > 0).map(([n, label]) => `${n} ${label.toLowerCase()}`);
+    const since = headP?.auto_impl && headP.auto_impl_since ? `since ${fmtTime(headP.auto_impl_since)}` : null;
+    const tick = headP?.last_tick?.time ? headP.last_tick : null;
     return v_flex().size_full().min_h(0).rounded(10).overflow_hidden().bg(t.background).border_1().border_color(t.border).text_color(t.foreground).text_size(13)
       .child(v_flex().flex_none().border_b(1).border_color(t.border)
         .child(h_flex().h(42).flex_none().px(14).gap(6).items_center()
@@ -1404,11 +1553,20 @@ export default class Queue extends View {
             .tooltip(`${usageLine(totalU)} · thinking ${fmtTok(totalU.thinking)}`).child(`${fmtTok(totalU.output + totalU.input)} tok`)))
           .when(Boolean(worst), (el) => el.child(div().flex_none().text_size(10.5).text_color(levelColor(worst.level)).child(`${Math.round(worst.free_gib)} GiB`))))
         .when(Boolean(headP), (el) => el.child(h_flex().flex_wrap().gap(6).px(14).pb(8).items_center()
-          .child(button("auto-impl-toggle", `auto_impl: ${headP.auto_impl ? "on" : "off"}`, (cx) => this.toggleAutoImpl(this.here, Boolean(headP.auto_impl), cx),
-            headP.auto_impl || this.autoImplArmed ? t.ansi3 : null))
-          .child(button("auto-decide-toggle", `auto_decide: ${headP.auto_decide ? "on" : "off"}`, (cx) => this.toggleAutoDecide(this.here, Boolean(headP.auto_decide), cx),
-            headP.auto_decide || this.autoDecideArmed ? t.ansi3 : null))
-          .child(button("auto-merge-toggle", `auto_merge: ${headP.auto_merge ? "on" : "off"}`, (cx) => this.toggleAutoMerge(this.here, Boolean(headP.auto_merge), cx)))
+          // In the order of the work: a card gets into a set, the set starts, it merges.
+          .when(headP.auto_ready !== undefined, (el) => el.child(toggle("auto-ready-toggle", "auto_ready", Boolean(headP.auto_ready),
+            (cx) => this.toggle(this.here, "auto_ready", Boolean(headP.auto_ready), cx))))
+          .child(toggle("auto-impl-toggle", "auto_impl", Boolean(headP.auto_impl), (cx) => this.toggleAutoImpl(this.here, Boolean(headP.auto_impl), cx), this.autoImplArmed))
+          .when(Boolean(since) || Boolean(tick), (el) => el.child(h_flex().id("auto-impl-info").gap(6).text_size(10.5).text_color(t.dim)
+            .when(Boolean(since), (el) => el.child(div().child(since)))
+            .when(Boolean(tick), (el) => el.child(div().text_color(tick.ok === false ? t.ansi1 : t.dim)
+              .child(`tick ${fmtTime(tick.time)} ${tick.ok === false ? "failed" : "ok"}`)))))
+          .child(toggle("auto-decide-toggle", "auto_decide", Boolean(headP.auto_decide), (cx) => this.toggleAutoDecide(this.here, Boolean(headP.auto_decide), cx), this.autoDecideArmed))
+          .child(toggle("auto-merge-toggle", "auto_merge", Boolean(headP.auto_merge), (cx) => this.toggle(this.here, "auto_merge", Boolean(headP.auto_merge), cx)))
+          .when(headP.merge_test !== undefined, (el) => el.child(headP.merge_test_command_set === false
+            ? div().id("merge-test-toggle").h(22).px(8).flex_none().flex().items_center().rounded(5).border_1().border_color(t.border)
+              .text_size(11.5).text_color(t.dim).child("merge_test: no test command in the config")
+            : toggle("merge-test-toggle", "merge_test", Boolean(headP.merge_test), (cx) => this.toggle(this.here, "merge_test", Boolean(headP.merge_test), cx))))
           .child(h_flex().gap(4).items_center().text_size(10.5).text_color(t.dim).child("max hours")
             .child(Input.new(this.maxHoursInput).w(48).h(22).px(6).rounded(5).bg(t.raised).text_size(11.5).text_color(t.foreground)))
           .when(stopped != null, (el) => el.child(div().id("auto-impl-stopped").tooltip(stoppedWhy).child(badge("⚠ stopped", t.ansi3))))))
@@ -1429,6 +1587,8 @@ export default class Queue extends View {
           .line_height("16px").text_color(t.ansi1).whitespace_normal().child(this.headerMsg))))
       .when(mismatched.length > 0, (el) => el.child(cliBanner(mismatched)))
       .when(jammed.length > 0, (el) => el.child(jamBanner(jammed)))
+      .when(unset.length > 0, (el) => el.child(setupBanner(unset)))
+      .when(tested.length > 0, (el) => el.child(testsBanner(tested)))
       .child(h_flex().flex_wrap().min_h(30).gap(2).px(8).pt(5).items_center().text_size(11.5)
         .when(Boolean(this.here), (el) => el.child(tab("here", this.name(this.here), showHere, () => this.setMode("here"))))
         .child(tab("all", "All", !showHere, () => this.setMode("all")))
@@ -1444,7 +1604,7 @@ export default class Queue extends View {
           .child(`${this.name(f)}: ${this.projects[f].error}`)))
         .when(this.view === "list" && !noQueue && !rows.length && !errorsShown.length && (shownFolders.length || !unstarted.length), (el) => el.child(div().px(8).py(6).text_size(12).text_color(t.dim)
           .child(shownFolders.length ? "No tasks" : "No pinned project has a queue")))
-        .children(this.view === "graph" ? graphKids : GROUPS.flatMap(([k, label]) => section(k, label))))
+        .children(this.view === "graph" ? graphKids : listKids()))
       .when(Boolean(this.queueFolder()), (el) => el.child(cardsBlock()).child(roleBlock()))
       .child(footer());
   }
