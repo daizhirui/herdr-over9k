@@ -56,11 +56,20 @@ a 10px radius. Colours are theme names.
   set's has a 26px head in 11px `dim` with its count.
   - **Ready:** the cards design marked finished that are in no task set yet. While
     `auto_ready` is off, its head says "waits for auto_ready (off)" in `ansi3`.
-  - **A task set** with more than one card: a head with its id (semibold), where it
-    is (a badge: running, waiting, code review, merge conflict, ...), its machine and
-    how many cards it has, then its slot, its branch, a link to each of its agents and
-    what it waits for (`ansi3`). Its cards are below it, indented, each with its own
-    state.
+  - **A task set** with more than one card: a head, then its cards below it, indented.
+    The head, from the top: "ts164 · impl · mac · slot-1 · task/ts164 · 3 cards" (the
+    id semibold; the slot's folder name, its full path in the tooltip) and where the
+    set is (a badge: running, waiting, code review, merge conflict, ...); **the
+    stages** as a strip of steps in the order of the flow (grey not reached, `ansi4`
+    running, `ansi2` passed, `ansi1` failed with why in the tooltip, faint and struck
+    through skipped; "×n" when it ran more than once); **the sessions** (card
+    reviewer, worker, code reviewer, review-verifier, impl-verifier, each with its
+    terminal, "(kept)" when the set keeps it; a click goes to it); what it waits for
+    (`ansi3`). Each card is one line: id, title, status and `×N` failures; no role,
+    machine or merge test, as the set shows them. A set of one card has no group:
+    its card's opened row shows the same head. With an `aq` whose status has no
+    `stages`, the head is the id, state, machine, "n cards", slot, branch, a link to
+    each agent and what it waits for, and the cards' rows are as other rows.
 - **Rows**, 28px each: the id (`dim`), the title (12.5px, one line), `×N` in
   `ansi1` when it has failed, a green dot while an agent works on it, a role
   badge and a state badge (coloured by state), `test: <state>` when its merge is

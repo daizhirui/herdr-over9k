@@ -21,9 +21,13 @@
 // Preview), the agent working on it or its FAIL-<id> tab, and the buttons its
 // state allows. A command that fails shows its error output under the row.
 // Task sets (design agent_workflow.zh 2.23, decisions 221, 235): a set of `sets` of `aq status --json`
-// with more than one card is a group (its id, state, machine, slot, branch, agents and what it waits
-// for) and its cards show only there (but for one to review, which stays in To review). A one-card
-// set's facts show in its card's opened row. Ready: drafts design marked `ready` that are in no set;
+// with more than one card is a group and its cards show only there (but for one to review, which stays
+// in To review). A one-card set shows in its card's opened row. A set with `stages` (queue_panel.zh 2.3
+// item 8): line 1 `<id> · kind · machine · slot folder · branch · n cards` and its state; the stages as
+// a strip of steps (grey not reached, blue running, green passed, red failed with why in the tooltip,
+// faint and struck through skipped; ×n when it ran more than once); its sessions, kept ones marked, a
+// click goes to the terminal; what it waits for; and its cards without role, machine or merge test.
+// From an aq without `stages`: its id, state, machine, slot, branch, agents and what it waits for. Ready: drafts design marked `ready` that are in no set;
 // while `auto_ready` is off its head says that they wait for it. An aq without `sets`: no such groups.
 // What else aq knows (queue_panel.zh 2.3 item 7), each only when the field is there: a task's
 // `merge_test` on its row, the last test of each integration branch and the slots that are not set up
@@ -229,7 +233,7 @@ function layoutRows(shown) {
       const cards = set.cards.map((id) => tasks.find((x) => x.id === id)).filter((x) => x && !x.to_review);
       if (!cards.length) continue;
       for (const card of cards) taken.add(card.id);
-      sets.push({ folder, set, rows: cards.map((card) => ({ ...row(card), inSet: true })) });
+      sets.push({ folder, set, rows: cards.map((card) => ({ ...row(card), inSet: true, staged: Boolean(set.stages) })) });
     }
     for (const task of tasks) {
       if (taken.has(task.id)) continue;
@@ -237,6 +241,17 @@ function layoutRows(shown) {
     }
   }
   return { groups, ready, sets };
+}
+// A set's sessions by the name `aq status` gives the agent.
+const SESSION_NAMES = { task_set_reviewer: "card reviewer", worker: "worker", reviewer: "code reviewer",
+  review_verifier: "review-verifier", impl_verifier: "impl-verifier" };
+const sessionText = (a) => `${SESSION_NAMES[a.agent] ?? a.agent} ${a.terminal}${a.kept ? " (kept)" : ""}`;
+const stageText = (s) => (s.round > 1 ? `${s.name} ×${s.round}` : s.name);
+// Line 1 of a set with stages: [name, text], those that are there; the slot as its folder's name.
+function setParts(set) {
+  const slot = set.slot ? set.slot.replace(/\/+$/, "").split("/").pop() : "";
+  return [["id", set.id], ["kind", set.kind], ["machine", set.machine], ["slot", slot], ["branch", set.branch],
+    ["cards", `${set.cards.length} cards`]].filter(([, text]) => text);
 }
 // A commit as `aq status` gives it, short.
 const shortId = (commit) => String(commit ?? "").slice(0, 8);
@@ -1177,6 +1192,30 @@ export default class Queue extends View {
       .when(set.agents?.length > 0, (el) => el.child(h_flex().flex_wrap().gap(2).children(set.agents.map((a) =>
         link(`set-agent-${key}-${a.agent}`, `${a.agent.replace(/_/g, " ")} (${a.terminal})`, () => this.goTerminal(a.terminal))))))
       .when(Boolean(set.waits), (el) => el.child(div().text_color(t.ansi3).whitespace_normal().child(`waits for: ${set.waits}`)));
+    const setColor = (s) => ({ "merge conflict": [t.ansi1], "review failed": [t.ansi1], waiting: [t.ansi3], proposed: [t.ansi3], "proposed-drop": [t.ansi3], passed: [t.muted], approved: [t.ansi4, "border"], verified: [t.ansi2, "border"] }[s] ?? [t.ansi4]);
+    // A step of a set's strip: filled while running, passed or failed; grey when not reached.
+    const step = (key, s) => {
+      const color = { running: t.ansi4, passed: t.ansi2, failed: t.ansi1 }[s.state];
+      const el = div().id(`stage-${key}-${s.name}`).px(5).py(1).flex_none().rounded(4).border_1().text_size(10).child(stageText(s))
+        .when(Boolean(s.reason), (el) => el.tooltip(s.reason));
+      if (color) return el.bg(color).border_color(color).text_color(t.background);
+      const grey = el.border_color(t.border).text_color(t.muted);
+      return s.state === "skipped" ? grey.opacity(0.5).line_through() : grey;
+    };
+    // A set with stages: line 1 (with what `after` adds to it), the strip, the sessions and what it waits for.
+    const stagedSet = (set, key, after) => v_flex().gap(3)
+      .child(h_flex().id(`set-line-${key}`).flex_wrap().gap(4).items_center().text_size(11).text_color(t.muted)
+        .children(setParts(set).flatMap(([name, text], i) => {
+          const part = name === "id" ? div().font_semibold().text_color(t.foreground).child(text)
+            : name === "slot" ? div().id(`set-slot-${key}`).tooltip(set.slot).child(text) : div().child(text);
+          return i ? [div().text_color(t.dim).child("·"), part] : [part];
+        }))
+        .child(badge(set.state, ...setColor(set.state)))
+        .children(after))
+      .child(h_flex().id(`set-stages-${key}`).flex_wrap().gap(3).items_center().children(set.stages.map((s) => step(key, s))))
+      .when(set.agents?.length > 0, (el) => el.child(h_flex().flex_wrap().gap(2).children(set.agents.map((a) =>
+        link(`session-${key}-${a.agent}`, sessionText(a), () => this.goTerminal(a.terminal))))))
+      .when(Boolean(set.waits), (el) => el.child(div().text_size(10.5).text_color(t.ansi3).whitespace_normal().child(`waits for: ${set.waits}`)));
 
     // The buttons a state allows (only on the opened row).
     const buttons = ({ task, folder, project }) => {
@@ -1231,7 +1270,7 @@ export default class Queue extends View {
             .children(facts.map(([label, value]) => h_flex().gap(6).items_start()
               .child(div().flex_none().w(68).text_color(t.dim).child(label))
               .child(div().flex_1().min_w(0).whitespace_normal().text_color(label === "Held" ? t.ansi3 : t.muted).child(value))))))
-          .when(Boolean(set), (el) => el.child(v_flex().gap(1)
+          .when(Boolean(set), (el) => el.child(set.stages ? stagedSet(set, key, []) : v_flex().gap(1)
             .child(div().text_size(11).text_color(t.muted).child(["Task set", set.id, "·", set.state, set.machine ? `· ${set.machine}` : ""].join(" ").trim()))
             .child(setBody(set, key))))
           .when(conflict && conflictFiles.length > 0, (el) => el.child(v_flex().gap(1).text_size(11).text_color(t.ansi1)
@@ -1280,14 +1319,15 @@ export default class Queue extends View {
           })))
           .child(div().flex_none().text_size(11.5).text_color(t.dim).child(shownId(task)))
           .child(div().flex_1().min_w(0).truncate().text_size(12.5).child(task.title || task.id))
-          .when(Boolean(task.set_review_state) && task.set_review_round != null, (el) => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child(`round ${task.set_review_round}`)))
+          .when(!r.staged && Boolean(task.set_review_state) && task.set_review_round != null, (el) => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child(`round ${task.set_review_round}`)))
           .when(task.fails > 0, (el) => el.child(div().flex_none().text_size(10.5).text_color(t.ansi1).child(`×${task.fails}`)))
-          .when((Boolean(agent) && !opened) || testState(task.merge_test) === "running", (el) => el.child(dot()))
-          .child(badge(`${task.expedited ? "↑" : ""}${task.role ?? "?"}`))
-          .when(Boolean(machine), (el) => el.child(badge(machine)))
+          .when((Boolean(agent) && !opened) || (!r.staged && testState(task.merge_test) === "running"), (el) => el.child(dot()))
+          .when(!r.staged, (el) => el.child(badge(`${task.expedited ? "↑" : ""}${task.role ?? "?"}`)))
+          .when(Boolean(r.staged && task.expedited), (el) => el.child(badge("↑")))
+          .when(!r.staged && Boolean(machine), (el) => el.child(badge(machine)))
           .child(badge(task.status ?? "?", ...statusColor(task.status)))
           .when(conflict, (el) => el.child(badge("merge conflict", t.ansi1)))
-          .when(Boolean(task.merge_test), (el) => el.child(badge(`test: ${task.merge_test}`, testColor(testState(task.merge_test)))))
+          .when(!r.staged && Boolean(task.merge_test), (el) => el.child(badge(`test: ${task.merge_test}`, testColor(testState(task.merge_test)))))
           .when(Boolean(repo), (el) => el.child(div().flex_none().max_w(80).truncate().text_size(10.5).text_color(t.dim).child(repo)))
           .when(this.mode === "all", (el) => el.child(div().flex_none().max_w(90).truncate().text_size(10.5).text_color(t.muted).child(this.name(folder)))))
         .when(task.status === "blocked", (el) => el.child(div().id(`why-${key}`).px(8).pb(5).pl(30).text_size(11.5).line_height("16px")
@@ -1327,17 +1367,17 @@ export default class Queue extends View {
           .child(`waits for auto_ready (off)${this.mode === "all" ? ` in ${off.map((f) => this.name(f)).join(", ")}` : ""}`)));
       return [head, ...ready.map(row)];
     };
-    const setColor = (s) => ({ "merge conflict": [t.ansi1], "review failed": [t.ansi1], waiting: [t.ansi3], proposed: [t.ansi3], "proposed-drop": [t.ansi3], passed: [t.muted], approved: [t.ansi4, "border"], verified: [t.ansi2, "border"] }[s] ?? [t.ansi4]);
     // A task set with more than one card: its head, then its cards, each with its own state.
     const setBlock = ({ folder, set, rows: cards }) => {
       const key = `${folder}|${set.id}`;
-      const head = v_flex().id(`set-${key}`).mt(6).px(8).py(3).gap(2)
+      const project = () => div().flex_none().max_w(90).truncate().text_size(10.5).text_color(t.muted).child(this.name(folder));
+      const head = set.stages ? v_flex().id(`set-${key}`).mt(6).px(8).py(3).child(stagedSet(set, key, this.mode === "all" ? [project()] : [])) : v_flex().id(`set-${key}`).mt(6).px(8).py(3).gap(2)
         .child(h_flex().gap(7).items_center().text_size(11)
           .child(div().flex_none().font_semibold().text_color(t.foreground).child(set.id))
           .child(badge(set.state, ...setColor(set.state)))
           .when(Boolean(set.machine), (el) => el.child(badge(set.machine)))
           .child(div().flex_1().min_w(0).text_color(t.dim).child(`${set.cards.length} cards`))
-          .when(this.mode === "all", (el) => el.child(div().flex_none().max_w(90).truncate().text_size(10.5).text_color(t.muted).child(this.name(folder)))))
+          .when(this.mode === "all", (el) => el.child(project())))
         .child(setBody(set, key));
       return [marked(head, key), v_flex().id(`set-cards-${key}`).pl(10).children(cards.map(row))];
     };
