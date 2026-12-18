@@ -21,32 +21,43 @@
 // Preview), the agent working on it or its FAIL-<id> tab, and the buttons its
 // state allows. A command that fails shows its error output under the row.
 // Task sets (design agent_workflow.zh 2.23, decisions 221, 235): a set of `sets` of `aq status --json`
-// with more than one card is a group (its id, state, machine, slot, branch, agents and what it waits
-// for) and its cards show only there (but for one to review, which stays in To review). A one-card
-// set's facts show in its card's opened row. Ready: drafts design marked `ready` that are in no set;
+// with more than one card is a group and its cards show only there (but for one to review, which stays
+// in To review). A one-card set shows in its card's opened row. A set with `stages` (queue_panel.zh 2.3
+// item 8): line 1 `<id> · kind · machine · slot folder · branch · n cards` and its state; the stages as
+// a strip of steps (grey not reached, blue running, green passed, red failed with why in the tooltip,
+// faint and struck through skipped; ×n when it ran more than once); its sessions, kept ones marked, a
+// click goes to the terminal; what it waits for; and its cards without role, machine or merge test.
+// From an aq without `stages`: its id, state, machine, slot, branch, agents and what it waits for. Ready: drafts design marked `ready` that are in no set;
 // while `auto_ready` is off its head says that they wait for it. An aq without `sets`: no such groups.
 // What else aq knows (queue_panel.zh 2.3 item 7), each only when the field is there: a task's
 // `merge_test` on its row, the last test of each integration branch and the slots that are not set up
-// above the tabs; `ready`, `held`, `commits`, `workdir`, `run_gpus`, `retry_note` and `accepted_at` in
-// the opened row; `last_tick` and `auto_impl_since` beside auto_impl.
+// among the notices; `ready`, `held`, `commits`, `workdir`, `run_gpus`, `retry_note` and `accepted_at` in
+// the opened row; `last_tick` on the header's first line and `auto_impl_since` on its auto_impl line.
 // Why: an opened task shows `reason` of `aq status --json` above its buttons, in every state that
 // has one. A blocked task shows it under its row, opened or not (`blocked_reason` with an aq whose
 // status has no `reason`).
-// Jammed (decision 194): while `jam` of a shown project's `aq status --json` is not null, a banner
-// above the tabs says for how many minutes, with a line per root: the task, its state, how many
-// tasks it holds up, and how to release it.
-// Versions (decision 196): while `cli` of a shown project's `aq status --json` is not CLI, a banner
-// above the tabs says which side is out of date (no `cli`: aq is). The buttons stay usable.
-// Header: for the project you're in, auto_ready, auto_impl, auto_decide, auto_merge and merge_test switches
-// (turning auto_impl or auto_decide on takes a second click; off takes one) and an
-// auto_impl max-hours box, each an `aq queue set`, and a mark when auto_impl stopped itself. A switch
-// is green when on and muted when off. merge_test is greyed out while the config has no test command;
-// auto_ready and merge_test are hidden with an aq that has no such field.
-// Messages for design (decision 213): under the header's switches, for the project you're in, the
-// count of each kind of waiting message (`messages.waiting` of `aq status --json`; a click on a kind
-// shows its texts), then Send (`aq inbox --send`), Dismiss (`aq inbox --dismiss`) and the auto_messages
-// switch (`aq queue set auto_messages on|off`), one click each. With none waiting it shows 0 and Send
-// and Dismiss are off; with an aq whose status has no `messages`, none of this shows.
+// The panel's top, from the top (queue_panel.zh 2.3 item 1):
+// 1. "Queue", the project you're in, whether its daemon runs, its last tick (red when it failed), the
+//    counts of the groups, the tokens used and the lowest free space.
+// 2. Its switches, in the order of the work: auto_ready, auto_impl, auto_decide, auto_merge and
+//    merge_test (turning auto_impl or auto_decide on takes a second click; off takes one), each an
+//    `aq queue set`. A switch is green when on and muted when off. merge_test is greyed out while the
+//    config has no test command; auto_ready and merge_test are hidden with an aq that has no such field.
+// 3. auto_impl's details, always: the max-hours box, so the limit can be set before auto_impl is on;
+//    while it is on also since when and, with a limit, when it ends (`auto_impl_since` plus the limit);
+//    why it stopped itself.
+// 4. The confirms, the password box and a command's error output, each under the line it belongs to.
+// 5. Messages for design (decision 213), one line, only while some wait: the count of each kind
+//    (`messages.waiting` of `aq status --json`; a click on a kind shows its texts), then Send
+//    (`aq inbox --send`), Dismiss (`aq inbox --dismiss`) and the auto_messages switch
+//    (`aq queue set auto_messages on|off`), one click each.
+// 6. The notices, in one box, the most urgent first; more than one fold into one line that a click
+//    opens (kept while the panel runs). A panel of another version than aq (decision 196: `cli` of a
+//    shown project's `aq status --json` is not CLI, and the box says which side is out of date; no
+//    `cli`: aq is; the buttons stay usable), a jammed queue (decision 194: `jam` is not null; for how
+//    many minutes, with a line per root: the task, its state, how many tasks it holds up and how to
+//    release it), slots that are not set up and the last merge test of each integration branch.
+// 7. The tabs, and in the graph its search.
 // Footer: whether `aq queue run` serves the project (Start: `aq queue ensure --start`); free space
 // per machine and volume (this one's `disk_watch check --json`, each worker
 // machine's through `exec(…, { on })`, machines from `hc machine ls`); open, the
@@ -64,7 +75,7 @@
 // To review is un-ticked.
 // User-only buttons (approve, reject, keep, drop, accept, revert, the auto_ready / auto_impl / auto_decide / auto_merge /
 // merge_test / max-hours / auto_messages switches, Send, Dismiss, Start) need an admin grant (decisions 66–72): with none that is still
-// valid, the panel first asks for the aq password in a box under the header (shown
+// valid, the panel first asks for the aq password in a box in the header (shown
 // as dots; closed after 60s with no input, and the command is not run). The password
 // goes to `aq admin --issue-token --password-file <file>` through a 0600 file in a
 // private temp folder (aq deletes it after reading); the token lands in this
@@ -222,7 +233,7 @@ function layoutRows(shown) {
       const cards = set.cards.map((id) => tasks.find((x) => x.id === id)).filter((x) => x && !x.to_review);
       if (!cards.length) continue;
       for (const card of cards) taken.add(card.id);
-      sets.push({ folder, set, rows: cards.map((card) => ({ ...row(card), inSet: true })) });
+      sets.push({ folder, set, rows: cards.map((card) => ({ ...row(card), inSet: true, staged: Boolean(set.stages) })) });
     }
     for (const task of tasks) {
       if (taken.has(task.id)) continue;
@@ -230,6 +241,17 @@ function layoutRows(shown) {
     }
   }
   return { groups, ready, sets };
+}
+// A set's sessions by the name `aq status` gives the agent.
+const SESSION_NAMES = { task_set_reviewer: "card reviewer", worker: "worker", reviewer: "code reviewer",
+  review_verifier: "review-verifier", impl_verifier: "impl-verifier" };
+const sessionText = (a) => `${SESSION_NAMES[a.agent] ?? a.agent} ${a.terminal}${a.kept ? " (kept)" : ""}`;
+const stageText = (s) => (s.round > 1 ? `${s.name} ×${s.round}` : s.name);
+// Line 1 of a set with stages: [name, text], those that are there; the slot as its folder's name.
+function setParts(set) {
+  const slot = set.slot ? set.slot.replace(/\/+$/, "").split("/").pop() : "";
+  return [["id", set.id], ["kind", set.kind], ["machine", set.machine], ["slot", slot], ["branch", set.branch],
+    ["cards", `${set.cards.length} cards`]].filter(([, text]) => text);
 }
 // A commit as `aq status` gives it, short.
 const shortId = (commit) => String(commit ?? "").slice(0, 8);
@@ -240,6 +262,26 @@ function fmtTime(time) {
   if (Number.isNaN(d.getTime())) return String(time);
   return `${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`;
 }
+// A time of the header's lines: HH:MM today, else as fmtTime; "" for none.
+function fmtClock(time, now = new Date()) {
+  const text = fmtTime(time), d = new Date(time);
+  return text && !Number.isNaN(d.getTime()) && d.toDateString() === now.toDateString() ? text.slice(-5) : text;
+}
+// The header's auto_impl line, from `project` of `aq status --json`: whether it is on, since when,
+// when it ends (`auto_impl_since` plus `auto_impl_max_hours`; "" with no limit) and why it stopped.
+function autoImplLine(project, now = new Date()) {
+  const on = Boolean(project?.auto_impl), from = Date.parse(project?.auto_impl_since ?? ""), hours = Number(project?.auto_impl_max_hours);
+  const stopped = project?.auto_impl_stopped ?? null;
+  return {
+    on,
+    since: on ? fmtClock(project.auto_impl_since, now) : "",
+    ends: on && Number.isFinite(from) && hours > 0 ? fmtClock(from + hours * 3600000, now) : "",
+    stopped: stopped == null ? null : typeof stopped === "string" ? stopped : (stopped.reason ?? JSON.stringify(stopped)),
+  };
+}
+// How urgent a notice is, the smallest first: another version than aq, a jammed queue, a failed
+// merge test, slots that are not set up, then the other merge tests (running, waiting, passed).
+const NOTICE_RANK = { cli: 0, jam: 1, "test-failed": 2, setup: 3, "test-running": 4, "test-waiting": 5, "test-passed": 6 };
 // A merge test's state: a task's `merge_test` ("waiting", "testing", "passed" or "<branch> fails its
 // tests") or the `state` of a branch's ("waiting", "running", "passed", "failed").
 const testState = (s) => (s === "testing" || s === "running" ? "running" : s === "passed" ? "passed"
@@ -435,14 +477,16 @@ export default class Queue extends View {
     this.footerMsg = null;
     this.autoImplArmed = false; // the first click on auto_impl off -> on; the second switches
     this.autoDecideArmed = false; // the same for auto_decide
-    this.headerMsg = null; // a header switch's error output, under the header
+    this.headerMsg = null; // a header command's error output
+    this.headerAt = "switch"; // the header line it is under: "switch", "hours" or "messages"
+    this.noticesOpen = false; // more than one notice: unfolded
     this.openKinds = new Set(); // `${folder}|${kind}`: the kinds of waiting message whose texts show
     this.grants = new Map(); // machine ("" for this one) -> { file, expires, folder, route }: this process's token file there (aq's grants are not per project)
     this.remoteDirs = new Map(); // private temp folders on other machines: dir -> { on, deleteAt }
     this.herdrMachines = null; // every name `hc machine ls` lists (this computer is not one), once read
     this.remoteHomes = {}; // machine -> its home folder, for a daemon's repo under ~
     this.tmp = null; // a private temp folder (mktemp -d, 0700) here, for the password file and this computer's token file
-    this.ask = null; // the open password box: { folder, run, id, busy }
+    this.ask = null; // the open password box: { folder, run, id, busy, at: the header line it is under, or null }
     this.askSeq = 0;
     this.revertPlan = null; // a Revert's list, waiting for Confirm: { key, folder, id, plan }
     this.picked = new Set(); // the ticked To-review rows, `${folder}|${id}` (decision 158)
@@ -756,11 +800,11 @@ export default class Queue extends View {
     const g = this.grants.get(machineOf(folder));
     return g && Date.now() < g.expires ? g : null;
   }
-  guard(folder, run, cx) {
+  guard(folder, run, cx, at = null) {
     if (this.grantOf(folder)) return run(cx);
     this.closePassword();
     const id = ++this.askSeq;
-    this.ask = { folder, run, id, busy: false, typed: Date.now() };
+    this.ask = { folder, run, id, at, busy: false, typed: Date.now() };
     this.passwordMsg = null;
     this.password.set_value("");
     this.password.focus();
@@ -973,19 +1017,20 @@ export default class Queue extends View {
     cx.notify();
   }
 
-  // `aq queue set <key> <value>`, `aq inbox --send` or `--dismiss` from the header; the error output shows under the
-  // header. The project is read again at once, not at the next 30s.
-  setOption(folder, args, cx) {
-    this.guard(folder, (cx) => this.runOption(folder, args, cx), cx);
+  // `aq queue set <key> <value>`, `aq inbox --send` or `--dismiss` from the header; `at` is the header line it
+  // came from, which the password box and the error output show under. The project is read again at once, not at
+  // the next 30s.
+  setOption(folder, args, cx, at = "switch") {
+    this.guard(folder, (cx) => this.runOption(folder, args, cx, at), cx, at);
   }
-  runOption(folder, args, cx) {
+  runOption(folder, args, cx, at = "switch") {
     this.autoImplArmed = false;
     this.autoDecideArmed = false;
     this.headerMsg = null;
     const tokenFile = this.grantOf(folder).file;
     cx.spawn(async (cx) => {
       const r = await aqUser(folder, tokenFile, args, { timeout: 60000 }).catch((e) => ({ code: -1, stderr: String(e) }));
-      if (r?.code !== 0) this.headerMsg = errText(r, `aq ${args.slice(0, 2).join(" ")} failed`);
+      if (r?.code !== 0) { this.headerMsg = errText(r, `aq ${args.slice(0, 2).join(" ")} failed`); this.headerAt = at; }
       await this.load(cx);
     });
     cx.notify();
@@ -1012,10 +1057,10 @@ export default class Queue extends View {
   submitMaxHours(cx) {
     const folder = this.here, text = this.maxHoursInput.value().trim();
     if (!folder || !this.projects[folder]?.queue) return;
-    if (text === "") return this.setOption(folder, ["queue", "set", "auto_impl_max_hours", "off"], cx);
+    if (text === "") return this.setOption(folder, ["queue", "set", "auto_impl_max_hours", "off"], cx, "hours");
     const n = Number(text);
-    if (!Number.isFinite(n) || n <= 0) { this.headerMsg = "auto_impl total time must be a positive number of hours (empty to clear)"; return cx.notify(); }
-    this.setOption(folder, ["queue", "set", "auto_impl_max_hours", String(n)], cx);
+    if (!Number.isFinite(n) || n <= 0) { this.headerMsg = "auto_impl total time must be a positive number of hours (empty to clear)"; this.headerAt = "hours"; return cx.notify(); }
+    this.setOption(folder, ["queue", "set", "auto_impl_max_hours", String(n)], cx, "hours");
   }
 
   startQueue(folder, cx) {
@@ -1106,9 +1151,7 @@ export default class Queue extends View {
     const errorsShown = shownFolders.filter((f) => this.projects[f]?.error);
     // The header's switches: the project you're in, when it has a queue.
     const headP = hereP?.data?.project ?? null;
-    const stopped = headP?.auto_impl_stopped ?? null;
     const totalU = headP?.usage_total ? usageSum(headP.usage_total) : null;
-    const stoppedWhy = stopped == null ? "" : typeof stopped === "string" ? stopped : (stopped.reason ?? JSON.stringify(stopped));
 
     // The lowest free space over every machine and volume.
     const vols = Object.values(this.disk).flatMap((d) => d.volumes ?? []);
@@ -1149,6 +1192,30 @@ export default class Queue extends View {
       .when(set.agents?.length > 0, (el) => el.child(h_flex().flex_wrap().gap(2).children(set.agents.map((a) =>
         link(`set-agent-${key}-${a.agent}`, `${a.agent.replace(/_/g, " ")} (${a.terminal})`, () => this.goTerminal(a.terminal))))))
       .when(Boolean(set.waits), (el) => el.child(div().text_color(t.ansi3).whitespace_normal().child(`waits for: ${set.waits}`)));
+    const setColor = (s) => ({ "merge conflict": [t.ansi1], "review failed": [t.ansi1], waiting: [t.ansi3], proposed: [t.ansi3], "proposed-drop": [t.ansi3], passed: [t.muted], approved: [t.ansi4, "border"], verified: [t.ansi2, "border"] }[s] ?? [t.ansi4]);
+    // A step of a set's strip: filled while running, passed or failed; grey when not reached.
+    const step = (key, s) => {
+      const color = { running: t.ansi4, passed: t.ansi2, failed: t.ansi1 }[s.state];
+      const el = div().id(`stage-${key}-${s.name}`).px(5).py(1).flex_none().rounded(4).border_1().text_size(10).child(stageText(s))
+        .when(Boolean(s.reason), (el) => el.tooltip(s.reason));
+      if (color) return el.bg(color).border_color(color).text_color(t.background);
+      const grey = el.border_color(t.border).text_color(t.muted);
+      return s.state === "skipped" ? grey.opacity(0.5).line_through() : grey;
+    };
+    // A set with stages: line 1 (with what `after` adds to it), the strip, the sessions and what it waits for.
+    const stagedSet = (set, key, after) => v_flex().gap(3)
+      .child(h_flex().id(`set-line-${key}`).flex_wrap().gap(4).items_center().text_size(11).text_color(t.muted)
+        .children(setParts(set).flatMap(([name, text], i) => {
+          const part = name === "id" ? div().font_semibold().text_color(t.foreground).child(text)
+            : name === "slot" ? div().id(`set-slot-${key}`).tooltip(set.slot).child(text) : div().child(text);
+          return i ? [div().text_color(t.dim).child("·"), part] : [part];
+        }))
+        .child(badge(set.state, ...setColor(set.state)))
+        .children(after))
+      .child(h_flex().id(`set-stages-${key}`).flex_wrap().gap(3).items_center().children(set.stages.map((s) => step(key, s))))
+      .when(set.agents?.length > 0, (el) => el.child(h_flex().flex_wrap().gap(2).children(set.agents.map((a) =>
+        link(`session-${key}-${a.agent}`, sessionText(a), () => this.goTerminal(a.terminal))))))
+      .when(Boolean(set.waits), (el) => el.child(div().text_size(10.5).text_color(t.ansi3).whitespace_normal().child(`waits for: ${set.waits}`)));
 
     // The buttons a state allows (only on the opened row).
     const buttons = ({ task, folder, project }) => {
@@ -1203,7 +1270,7 @@ export default class Queue extends View {
             .children(facts.map(([label, value]) => h_flex().gap(6).items_start()
               .child(div().flex_none().w(68).text_color(t.dim).child(label))
               .child(div().flex_1().min_w(0).whitespace_normal().text_color(label === "Held" ? t.ansi3 : t.muted).child(value))))))
-          .when(Boolean(set), (el) => el.child(v_flex().gap(1)
+          .when(Boolean(set), (el) => el.child(set.stages ? stagedSet(set, key, []) : v_flex().gap(1)
             .child(div().text_size(11).text_color(t.muted).child(["Task set", set.id, "·", set.state, set.machine ? `· ${set.machine}` : ""].join(" ").trim()))
             .child(setBody(set, key))))
           .when(conflict && conflictFiles.length > 0, (el) => el.child(v_flex().gap(1).text_size(11).text_color(t.ansi1)
@@ -1252,14 +1319,15 @@ export default class Queue extends View {
           })))
           .child(div().flex_none().text_size(11.5).text_color(t.dim).child(shownId(task)))
           .child(div().flex_1().min_w(0).truncate().text_size(12.5).child(task.title || task.id))
-          .when(Boolean(task.set_review_state) && task.set_review_round != null, (el) => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child(`round ${task.set_review_round}`)))
+          .when(!r.staged && Boolean(task.set_review_state) && task.set_review_round != null, (el) => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child(`round ${task.set_review_round}`)))
           .when(task.fails > 0, (el) => el.child(div().flex_none().text_size(10.5).text_color(t.ansi1).child(`×${task.fails}`)))
-          .when((Boolean(agent) && !opened) || testState(task.merge_test) === "running", (el) => el.child(dot()))
-          .child(badge(`${task.expedited ? "↑" : ""}${task.role ?? "?"}`))
-          .when(Boolean(machine), (el) => el.child(badge(machine)))
+          .when((Boolean(agent) && !opened) || (!r.staged && testState(task.merge_test) === "running"), (el) => el.child(dot()))
+          .when(!r.staged, (el) => el.child(badge(`${task.expedited ? "↑" : ""}${task.role ?? "?"}`)))
+          .when(Boolean(r.staged && task.expedited), (el) => el.child(badge("↑")))
+          .when(!r.staged && Boolean(machine), (el) => el.child(badge(machine)))
           .child(badge(task.status ?? "?", ...statusColor(task.status)))
           .when(conflict, (el) => el.child(badge("merge conflict", t.ansi1)))
-          .when(Boolean(task.merge_test), (el) => el.child(badge(`test: ${task.merge_test}`, testColor(testState(task.merge_test)))))
+          .when(!r.staged && Boolean(task.merge_test), (el) => el.child(badge(`test: ${task.merge_test}`, testColor(testState(task.merge_test)))))
           .when(Boolean(repo), (el) => el.child(div().flex_none().max_w(80).truncate().text_size(10.5).text_color(t.dim).child(repo)))
           .when(this.mode === "all", (el) => el.child(div().flex_none().max_w(90).truncate().text_size(10.5).text_color(t.muted).child(this.name(folder)))))
         .when(task.status === "blocked", (el) => el.child(div().id(`why-${key}`).px(8).pb(5).pl(30).text_size(11.5).line_height("16px")
@@ -1299,17 +1367,17 @@ export default class Queue extends View {
           .child(`waits for auto_ready (off)${this.mode === "all" ? ` in ${off.map((f) => this.name(f)).join(", ")}` : ""}`)));
       return [head, ...ready.map(row)];
     };
-    const setColor = (s) => ({ "merge conflict": [t.ansi1], "review failed": [t.ansi1], waiting: [t.ansi3], proposed: [t.ansi3], "proposed-drop": [t.ansi3], passed: [t.muted], approved: [t.ansi4, "border"], verified: [t.ansi2, "border"] }[s] ?? [t.ansi4]);
     // A task set with more than one card: its head, then its cards, each with its own state.
     const setBlock = ({ folder, set, rows: cards }) => {
       const key = `${folder}|${set.id}`;
-      const head = v_flex().id(`set-${key}`).mt(6).px(8).py(3).gap(2)
+      const project = () => div().flex_none().max_w(90).truncate().text_size(10.5).text_color(t.muted).child(this.name(folder));
+      const head = set.stages ? v_flex().id(`set-${key}`).mt(6).px(8).py(3).child(stagedSet(set, key, this.mode === "all" ? [project()] : [])) : v_flex().id(`set-${key}`).mt(6).px(8).py(3).gap(2)
         .child(h_flex().gap(7).items_center().text_size(11)
           .child(div().flex_none().font_semibold().text_color(t.foreground).child(set.id))
           .child(badge(set.state, ...setColor(set.state)))
           .when(Boolean(set.machine), (el) => el.child(badge(set.machine)))
           .child(div().flex_1().min_w(0).text_color(t.dim).child(`${set.cards.length} cards`))
-          .when(this.mode === "all", (el) => el.child(div().flex_none().max_w(90).truncate().text_size(10.5).text_color(t.muted).child(this.name(folder)))))
+          .when(this.mode === "all", (el) => el.child(project())))
         .child(setBody(set, key));
       return [marked(head, key), v_flex().id(`set-cards-${key}`).pl(10).children(cards.map(row))];
     };
@@ -1537,86 +1605,91 @@ export default class Queue extends View {
         .when(open && roles.some((r) => r.cost !== null), (el) => el.child(div().text_size(10.5).text_color(t.dim).child("Costs are at list price")));
     };
 
-    // The notices above the tabs (jam, version, slot setup, merge tests) are each as high as their
-    // text, up to a limit. They scroll with overflow_y_scroll: the wrapper overflow_y_scrollbar
-    // puts around its element takes a share of the panel's free height.
-    // Decision 194: a block per shown project whose queue is jammed; `jam` is null otherwise.
-    const jamBanner = (folders) => v_flex().id("jam-banner").flex_none().max_h(180).overflow_y_scroll().px(8).pt(8).gap(6)
-      .children(folders.map((f) => {
-        const { jam, tasks } = this.projects[f].data;
-        return v_flex().id(`jam-${f}`).px(10).py(7).gap(4).rounded(8).bg(t.ansi1 + "1f").border_1().border_color(t.ansi1)
-          .text_size(11.5).line_height("16px")
-          .child(div().font_semibold().text_color(t.ansi1).whitespace_normal()
-            .child(`⚠ ${this.mode === "all" ? `${this.name(f)}: ` : ""}Queue jammed for ${jam.minutes} min`))
-          .children((jam.roots ?? []).map((root, i) => {
-            const task = (tasks ?? []).find((x) => x.id === root.task);
-            return div().id(`jam-${f}-${i}`).whitespace_normal().text_color(t.foreground)
-              .child(`${task ? shownId(task) : root.task} · ${root.status} · holds up ${root.count} · ${root.release}`);
-          }));
-      }));
-    const jammed = shownFolders.filter((f) => this.projects[f]?.data?.jam);
-
-    // Decision 196: a block per shown project whose aq has another `cli` than this panel; none counts as older.
-    const cliBanner = (folders) => v_flex().id("cli-banner").flex_none().max_h(180).overflow_y_scroll().px(8).pt(8).gap(6)
-      .children(folders.map((f) => {
-        const cli = this.projects[f].data.cli;
-        const versions = `(cli ${cli ?? "none"}, panel ${CLI})`;
-        return div().id(`cli-${f}`).px(10).py(7).rounded(8).bg(t.ansi1 + "1f").border_1().border_color(t.ansi1)
-          .text_size(11.5).line_height("16px").font_semibold().text_color(t.ansi1).whitespace_normal()
-          .child(`⚠ ${this.mode === "all" ? `${this.name(f)}: ` : ""}${cli > CLI
-            ? `Panel is out of date for aq ${versions}: restart Herdr; if this stays, update herdr-over9k`
-            : `aq is out of date for this panel ${versions}: update aq`}`);
-      }));
-    const mismatched = shownFolders.filter((f) => this.projects[f]?.data && this.projects[f].data.cli !== CLI);
-
-    // Decision 202: each machine with slots that are not set up, why, and the command to run.
-    const setupBanner = (folders) => v_flex().id("setup-banner").flex_none().max_h(160).overflow_y_scroll().px(8).pt(8).gap(6)
-      .children(folders.flatMap((f) => this.projects[f].data.slot_setup.map((m) => v_flex().id(`setup-${f}-${m.machine}`)
-        .px(10).py(7).gap(2).rounded(8).bg(t.ansi3 + "1f").border_1().border_color(t.ansi3).text_size(11.5).line_height("16px")
-        .child(div().font_semibold().text_color(t.ansi3).whitespace_normal()
-          .child(`⚠ ${this.mode === "all" ? `${this.name(f)}: ` : ""}Slots not set up on ${m.machine}`))
-        .children((m.slots ?? []).map((s, i) => div().id(`setup-${f}-${m.machine}-${i}`).whitespace_normal().child(`${s.slot}: ${s.why}`)))
-        .child(div().text_color(t.muted).whitespace_normal().child(`Run: ${m.command}`)))));
-    const unset = shownFolders.filter((f) => this.projects[f]?.data?.slot_setup?.length > 0);
-
-    // Decision 208: the last merge test of each integration branch itself.
-    const testsBanner = (folders) => v_flex().id("tests-banner").flex_none().max_h(120).overflow_y_scroll().px(8).pt(8).gap(4)
-      .children(folders.flatMap((f) => this.projects[f].data.merge_test.map((test) => {
+    // The notices (version, jam, slot setup, merge tests): { rank, key, short (its part of the folded
+    // line), color, body }, the most urgent first.
+    const named = (f) => (this.mode === "all" ? `${this.name(f)}: ` : "");
+    const notice = (key) => v_flex().id(key).flex_none().px(10).py(5).gap(2).rounded(6).text_size(11.5).line_height("16px");
+    const noticesOf = (folders) => folders.flatMap((f) => {
+      const data = this.projects[f]?.data;
+      if (!data) return [];
+      const list = [];
+      // Decision 196: a project whose aq has another `cli` than this panel; none counts as older.
+      if (data.cli !== CLI) {
+        const versions = `(cli ${data.cli ?? "none"}, panel ${CLI})`;
+        list.push({ rank: NOTICE_RANK.cli, short: `${named(f)}${data.cli > CLI ? "panel" : "aq"} is out of date`, color: t.ansi1,
+          body: notice(`cli-${f}`).bg(t.ansi1 + "1f").font_semibold().text_color(t.ansi1).whitespace_normal()
+            .child(`⚠ ${named(f)}${data.cli > CLI
+              ? `Panel is out of date for aq ${versions}: restart Herdr; if this stays, update herdr-over9k`
+              : `aq is out of date for this panel ${versions}: update aq`}`) });
+      }
+      // Decision 194: `jam` is null unless the queue is jammed.
+      const { jam, tasks } = data;
+      if (jam) {
+        list.push({ rank: NOTICE_RANK.jam, short: `${named(f)}jammed for ${jam.minutes} min`, color: t.ansi1,
+          body: notice(`jam-${f}`).gap(4).bg(t.ansi1 + "1f")
+            .child(div().font_semibold().text_color(t.ansi1).whitespace_normal().child(`⚠ ${named(f)}Queue jammed for ${jam.minutes} min`))
+            .children((jam.roots ?? []).map((root, i) => {
+              const task = (tasks ?? []).find((x) => x.id === root.task);
+              return div().id(`jam-${f}-${i}`).whitespace_normal().text_color(t.foreground)
+                .child(`${task ? shownId(task) : root.task} · ${root.status} · holds up ${root.count} · ${root.release}`);
+            })) });
+      }
+      // Decision 202: each machine with slots that are not set up, why, and the command to run.
+      for (const m of data.slot_setup ?? []) {
+        list.push({ rank: NOTICE_RANK.setup, short: `${named(f)}slots not set up on ${m.machine}`, color: t.ansi3,
+          body: notice(`setup-${f}-${m.machine}`).bg(t.ansi3 + "1f")
+            .child(div().font_semibold().text_color(t.ansi3).whitespace_normal().child(`⚠ ${named(f)}Slots not set up on ${m.machine}`))
+            .children((m.slots ?? []).map((s, i) => div().id(`setup-${f}-${m.machine}-${i}`).whitespace_normal().child(`${s.slot}: ${s.why}`)))
+            .child(div().text_color(t.muted).whitespace_normal().child(`Run: ${m.command}`)) });
+      }
+      // Decision 208: the last merge test of each integration branch itself.
+      for (const test of data.merge_test ?? []) {
         const state = testState(test.state);
-        return v_flex().id(`test-${f}-${test.branch}`).px(10).py(4).gap(2).rounded(8).border_1().border_color(state === "failed" ? t.ansi1 : t.border)
-          .when(state === "failed", (el) => el.bg(t.ansi1 + "1f")).text_size(11.5).line_height("16px")
-          .child(h_flex().gap(6).items_center()
-            .when(state === "running", (el) => el.child(dot()))
-            .child(div().flex_1().min_w(0).truncate().text_color(t.muted)
-              .child(`${this.mode === "all" ? `${this.name(f)}: ` : ""}merge test · ${test.branch} @${shortId(test.commit)}`))
-            .child(div().flex_none().text_color(testColor(state)).child(String(test.state))))
-          .when(state === "failed" && Boolean(test.output), (el) => el.child(div().text_size(10.5).text_color(t.dim).whitespace_normal().child(`output: ${test.output}`)));
-      })));
-    const tested = shownFolders.filter((f) => this.projects[f]?.data?.merge_test?.length > 0);
+        list.push({ rank: NOTICE_RANK[`test-${state}`], short: `${named(f)}merge test ${test.branch} ${state}`, color: state === "failed" ? t.ansi1 : t.border,
+          body: notice(`test-${f}-${test.branch}`).when(state === "failed", (el) => el.bg(t.ansi1 + "1f"))
+            .child(h_flex().gap(6).items_center()
+              .when(state === "running", (el) => el.child(dot()))
+              .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(`${named(f)}merge test · ${test.branch} @${shortId(test.commit)}`))
+              .child(div().flex_none().text_color(testColor(state)).child(String(test.state))))
+            .when(state === "failed" && Boolean(test.output), (el) => el.child(div().text_size(10.5).text_color(t.dim).whitespace_normal().child(`output: ${test.output}`))) });
+      }
+      return list;
+    }).sort((a, b) => a.rank - b.rank);
+    const notices = noticesOf(shownFolders);
+    // One box; with more than one notice it is one line until clicked. It scrolls with overflow_y_scroll:
+    // the wrapper overflow_y_scrollbar puts around its element takes a share of the panel's free height.
+    const noticesBox = () => {
+      const many = notices.length > 1, open = !many || this.noticesOpen;
+      return v_flex().id("notices").flex_none().mx(8).mt(8).p(2).gap(3).rounded(8).border_1().border_color(notices[0].color)
+        .when(many, (el) => el.child(h_flex().id("notices-head").flex_none().gap(6).px(8).py(3).items_center().rounded(6).cursor_pointer()
+          .text_size(11.5).hover((s) => s.bg(t.hover))
+          .on_click((_e, cx) => { this.noticesOpen = !this.noticesOpen; cx.notify(); })
+          .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(11).flex_none().text_color(t.dim))
+          .child(div().flex_1().min_w(0).truncate().text_color(t.foreground)
+            .child(open ? `${notices.length} notices` : `${notices.length} notices: ${notices.map((n) => n.short).join(" · ")}`))))
+        .when(open, (el) => el.child(v_flex().id("notices-body").flex_none().max_h(240).overflow_y_scroll().gap(3).children(notices.map((n) => n.body))));
+    };
 
-    // Decision 213: the waiting messages for design, under the header's switches.
+    // Decision 213: the waiting messages for design, a line of the header while there are any.
     const messagesBlock = (folder, msgs, on) => {
       const isOpen = (kind) => this.openKinds.has(`${folder}|${kind}`);
-      const act = (action, label, color) => (msgs.count > 0
-        ? button(`messages-${action}`, label, (cx) => this.setOption(folder, messageArgs(action), cx), color)
-        : div().id(`messages-${action}`).h(22).px(8).flex_none().flex().items_center().rounded(5).border_1().border_color(t.border).text_size(11.5).text_color(t.dim).child(label));
+      const act = (action, label, color) => button(`messages-${action}`, label, (cx) => this.setOption(folder, messageArgs(action), cx, "messages"), color);
       const opened = msgs.kinds.filter(([kind]) => isOpen(kind));
       return v_flex().px(14).pb(8).gap(6)
-        .child(h_flex().flex_wrap().gap(2).items_center().text_size(11.5)
-          .child(div().pr(4).text_size(10.5).text_color(t.dim).child(`messages for design ${msgs.count}`))
+        .child(h_flex().id("messages-line").flex_wrap().gap(4).items_center().text_size(11.5)
+          .child(div().pr(2).text_size(10.5).text_color(t.dim).child(`messages for design ${msgs.count}`))
           .children(msgs.kinds.map(([kind, list]) => tab(`messages-kind-${kind}`, `${kind} ${list.length}`, isOpen(kind), () => {
             const key = `${folder}|${kind}`;
             if (!this.openKinds.delete(key)) this.openKinds.add(key);
-          }))))
+          })))
+          .child(act("send", "Send", t.accent))
+          .child(act("dismiss", "Dismiss"))
+          .child(toggle("auto-messages-toggle", "auto_messages", on, (cx) => this.setOption(folder, messageArgs("auto", on), cx, "messages"))))
         .when(opened.length > 0, (el) => el.child(v_flex().id("messages-texts").max_h(160).overflow_y_scrollbar().px(8).py(6).gap(6).rounded(6).bg(t.raised)
           .text_size(11.5).line_height("16px")
           .children(opened.flatMap(([kind, list]) => list.map((m, i) => v_flex().id(`messages-text-${kind}-${m?.id ?? i}`).gap(1)
             .child(div().text_size(10.5).text_color(t.dim).child([kind, m?.time].filter(Boolean).join(" · ")))
-            .child(div().text_color(t.foreground).whitespace_normal().child(String(m?.text ?? ""))))))))
-        .child(h_flex().flex_wrap().gap(6).items_center()
-          .child(act("send", "Send", t.accent))
-          .child(act("dismiss", "Dismiss"))
-          .child(toggle("auto-messages-toggle", "auto_messages", on, (cx) => this.setOption(folder, messageArgs("auto", on), cx))));
+            .child(div().text_color(t.foreground).whitespace_normal().child(String(m?.text ?? ""))))))));
     };
     const msgs = headP ? messagesOf(hereP.data) : null;
 
@@ -1649,55 +1722,66 @@ export default class Queue extends View {
     const states = rows.map((r) => groupOf(r.task, r.project, r.tasks));
     const counts = GROUPS.filter(([k]) => k !== "done").map(([k, label]) => [states.filter((s) => s === k).length, label])
       .filter(([n]) => n > 0).map(([n, label]) => `${n} ${label.toLowerCase()}`);
-    const since = headP?.auto_impl && headP.auto_impl_since ? `since ${fmtTime(headP.auto_impl_since)}` : null;
     const tick = headP?.last_tick?.time ? headP.last_tick : null;
+    const impl = headP ? autoImplLine(headP) : null;
+    // What belongs under a line of the header: its confirms, the password box and a command's error
+    // output. at null: the password box of a button that is not in the header (a row's, the footer's).
+    const confirm = (id, text, cancel) => h_flex().gap(6).mx(14).mb(8).px(8).py(5).items_center().rounded(6).bg(t.ansi3 + "1f")
+      .child(div().flex_1().text_size(11.5).line_height("16px").text_color(t.ansi3).whitespace_normal().child(text))
+      .child(button(id, "Cancel", cancel));
+    const under = (at) => [
+      ...(at === "switch" && this.autoImplArmed ? [confirm("auto-impl-cancel", "auto_impl: proposed tasks will be approved automatically. Click auto_impl again to confirm.", () => { this.autoImplArmed = false; })] : []),
+      ...(at === "switch" && this.autoDecideArmed ? [confirm("auto-decide-cancel", "auto_decide: design will decide on its own while you're away. Click auto_decide again to confirm.", () => { this.autoDecideArmed = false; })] : []),
+      ...(this.ask && this.ask.at === at ? [v_flex().gap(4).mx(14).mb(8).px(8).py(6).rounded(6).bg(t.accent + "1f")
+        .child(h_flex().gap(6).items_center()
+          .child(div().flex_none().text_size(11.5).text_color(t.accent).child(`aq password · ${this.name(this.ask.folder)}`))
+          .child(Input.new(this.password).flex_1().min_w(80).h(22).px(6).rounded(5).bg(t.raised).text_size(11.5).text_color(t.foreground))
+          .child(button("password-cancel", "Cancel", () => { this.closePassword(); })))
+        .when(Boolean(this.passwordMsg), (el) => el.child(div().text_size(11.5).line_height("16px").text_color(t.ansi1).whitespace_normal().child(this.passwordMsg)))] : []),
+      ...(this.headerMsg && this.headerAt === at ? [div().id("header-error").mx(14).mb(8).px(8).py(5).rounded(6).bg(t.ansi1 + "1f").text_size(11.5)
+        .line_height("16px").text_color(t.ansi1).whitespace_normal().child(this.headerMsg)] : []),
+    ];
     return v_flex().size_full().min_h(0).rounded(10).overflow_hidden().bg(t.background).border_1().border_color(t.border).text_color(t.foreground).text_size(13)
       .child(v_flex().flex_none().border_b(1).border_color(t.border)
-        .child(h_flex().h(42).flex_none().px(14).gap(6).items_center()
+        // 1: the queue and its daemon.
+        .child(h_flex().id("header-queue").flex_wrap().min_h(42).flex_none().px(14).py(4).gap(6).items_center()
           .child(div().font_semibold().child("Queue"))
+          .when(Boolean(headP), (el) => el.child(div().flex_none().max_w(120).truncate().text_size(11.5).text_color(t.muted).child(this.name(this.here))))
+          .when(typeof headP?.running === "boolean", (el) => el.child(div().flex_none().text_size(10.5).text_color(headP.running ? t.dim : t.ansi1)
+            .child(headP.running ? "daemon running" : "daemon not running")))
+          .when(Boolean(tick), (el) => el.child(div().flex_none().text_size(10.5).text_color(tick.ok === false ? t.ansi1 : t.dim)
+            .child(`tick ${fmtClock(tick.time)} ${tick.ok === false ? "failed" : "ok"}`)))
           .children(counts.map((c) => badge(c)))
           .child(div().flex_1())
           .when(Boolean(totalU), (el) => el.child(div().id("usage-total").flex_none().text_size(10.5).text_color(t.dim)
             .tooltip(`${usageLine(totalU)} · thinking ${fmtTok(totalU.thinking)}`).child(`${fmtTok(totalU.output + totalU.input)} tok`)))
           .when(Boolean(worst), (el) => el.child(div().flex_none().text_size(10.5).text_color(levelColor(worst.level)).child(`${Math.round(worst.free_gib)} GiB`))))
-        .when(Boolean(headP), (el) => el.child(h_flex().flex_wrap().gap(6).px(14).pb(8).items_center()
-          // In the order of the work: a card gets into a set, the set starts, it merges.
+        // 2: the switches, in the order of the work: a card gets into a set, the set starts, it merges.
+        .when(Boolean(headP), (el) => el.child(h_flex().id("header-switches").flex_wrap().gap(6).px(14).pb(8).items_center()
           .when(headP.auto_ready !== undefined, (el) => el.child(toggle("auto-ready-toggle", "auto_ready", Boolean(headP.auto_ready),
             (cx) => this.toggle(this.here, "auto_ready", Boolean(headP.auto_ready), cx))))
           .child(toggle("auto-impl-toggle", "auto_impl", Boolean(headP.auto_impl), (cx) => this.toggleAutoImpl(this.here, Boolean(headP.auto_impl), cx), this.autoImplArmed))
-          .when(Boolean(since) || Boolean(tick), (el) => el.child(h_flex().id("auto-impl-info").gap(6).text_size(10.5).text_color(t.dim)
-            .when(Boolean(since), (el) => el.child(div().child(since)))
-            .when(Boolean(tick), (el) => el.child(div().text_color(tick.ok === false ? t.ansi1 : t.dim)
-              .child(`tick ${fmtTime(tick.time)} ${tick.ok === false ? "failed" : "ok"}`)))))
           .child(toggle("auto-decide-toggle", "auto_decide", Boolean(headP.auto_decide), (cx) => this.toggleAutoDecide(this.here, Boolean(headP.auto_decide), cx), this.autoDecideArmed))
           .child(toggle("auto-merge-toggle", "auto_merge", Boolean(headP.auto_merge), (cx) => this.toggle(this.here, "auto_merge", Boolean(headP.auto_merge), cx)))
           .when(headP.merge_test !== undefined, (el) => el.child(headP.merge_test_command_set === false
             ? div().id("merge-test-toggle").h(22).px(8).flex_none().flex().items_center().rounded(5).border_1().border_color(t.border)
               .text_size(11.5).text_color(t.dim).child("merge_test: no test command in the config")
-            : toggle("merge-test-toggle", "merge_test", Boolean(headP.merge_test), (cx) => this.toggle(this.here, "merge_test", Boolean(headP.merge_test), cx))))
-          .child(h_flex().gap(4).items_center().text_size(10.5).text_color(t.dim).child("auto_impl total time")
-            .child(Input.new(this.maxHoursInput).w(48).h(22).px(6).rounded(5).bg(t.raised).text_size(11.5).text_color(t.foreground))
-            .child("hours"))
-          .when(stopped != null, (el) => el.child(div().id("auto-impl-stopped").tooltip(stoppedWhy).child(badge("⚠ stopped", t.ansi3))))))
-        .when(Boolean(msgs), (el) => el.child(messagesBlock(this.here, msgs, Boolean(headP.auto_messages))))
-        .when(Boolean(this.ask), (el) => el.child(v_flex().gap(4).mx(14).mb(8).px(8).py(6).rounded(6).bg(t.accent + "1f")
-          .child(h_flex().gap(6).items_center()
-            .child(div().flex_none().text_size(11.5).text_color(t.accent).child(`aq password · ${this.name(this.ask.folder)}`))
-            .child(Input.new(this.password).flex_1().min_w(80).h(22).px(6).rounded(5).bg(t.raised).text_size(11.5).text_color(t.foreground))
-            .child(button("password-cancel", "Cancel", () => { this.closePassword(); })))
-          .when(Boolean(this.passwordMsg), (el) => el.child(div().text_size(11.5).line_height("16px").text_color(t.ansi1).whitespace_normal().child(this.passwordMsg)))))
-        .when(this.autoImplArmed, (el) => el.child(h_flex().gap(6).mx(14).mb(8).px(8).py(5).items_center().rounded(6).bg(t.ansi3 + "1f")
-          .child(div().flex_1().text_size(11.5).line_height("16px").text_color(t.ansi3).whitespace_normal().child("auto_impl: proposed tasks will be approved automatically. Click auto_impl again to confirm."))
-          .child(button("auto-impl-cancel", "Cancel", () => { this.autoImplArmed = false; }))))
-        .when(this.autoDecideArmed, (el) => el.child(h_flex().gap(6).mx(14).mb(8).px(8).py(5).items_center().rounded(6).bg(t.ansi3 + "1f")
-          .child(div().flex_1().text_size(11.5).line_height("16px").text_color(t.ansi3).whitespace_normal().child("auto_decide: design will decide on its own while you're away. Click auto_decide again to confirm."))
-          .child(button("auto-decide-cancel", "Cancel", () => { this.autoDecideArmed = false; }))))
-        .when(Boolean(this.headerMsg), (el) => el.child(div().mx(14).mb(8).px(8).py(5).rounded(6).bg(t.ansi1 + "1f").text_size(11.5)
-          .line_height("16px").text_color(t.ansi1).whitespace_normal().child(this.headerMsg))))
-      .when(mismatched.length > 0, (el) => el.child(cliBanner(mismatched)))
-      .when(jammed.length > 0, (el) => el.child(jamBanner(jammed)))
-      .when(unset.length > 0, (el) => el.child(setupBanner(unset)))
-      .when(tested.length > 0, (el) => el.child(testsBanner(tested)))
+            : toggle("merge-test-toggle", "merge_test", Boolean(headP.merge_test), (cx) => this.toggle(this.here, "merge_test", Boolean(headP.merge_test), cx))))))
+        .children(under("switch"))
+        // 3: auto_impl's details, also while it is off, so that the limit can be set first.
+        .when(Boolean(impl), (el) => el.child(h_flex().id("header-auto-impl").flex_wrap().gap(4).px(14).pb(8).items_center().text_size(10.5).text_color(t.dim)
+          .child(div().child(impl.on ? `auto_impl on${impl.since ? ` since ${impl.since}` : ""} · total time` : "auto_impl total time"))
+          .child(Input.new(this.maxHoursInput).w(48).h(22).px(6).rounded(5).bg(t.raised).text_size(11.5).text_color(t.foreground))
+          .child(div().child(impl.ends ? `hours · ends ${impl.ends}` : "hours"))
+          .when(impl.stopped != null, (el) => el.child(div().id("auto-impl-stopped").w_full().text_color(t.ansi3).whitespace_normal().child(`⚠ stopped: ${impl.stopped}`)))))
+        // 4: what belongs under the lines above (the switches' is under them).
+        .children(under("hours"))
+        .children(under(null))
+        // 5: the messages for design.
+        .when(Boolean(msgs) && msgs.count > 0, (el) => el.child(messagesBlock(this.here, msgs, Boolean(headP.auto_messages))))
+        .children(under("messages")))
+      // 6: the notices.
+      .when(notices.length > 0, (el) => el.child(noticesBox()))
       .child(h_flex().flex_wrap().min_h(30).gap(2).px(8).pt(5).items_center().text_size(11.5)
         .when(Boolean(this.here), (el) => el.child(tab("here", this.name(this.here), showHere, () => this.setMode("here"))))
         .child(tab("all", "All", !showHere, () => this.setMode("all")))
