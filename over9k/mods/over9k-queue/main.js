@@ -105,13 +105,15 @@
 // Task graph (decision 155): a List | Graph switch next to the tabs. Graph runs `aq report graph --json`
 // (with `--all` while the "All tasks" switch is on) per shown project and draws each row's
 // `col`, `lanes_in` and `lanes_out` as cells of thin divs (nodes, vertical lines, elbows where a
-// lane merges in or forks out); at the right of a row: its label (<set_id>-<task_id>), the
-// state in decision 149's colours, the title, `dep <id> (not shown)` for `hidden`, and a bracket
-// marked tsNNN beside each run of neighbouring rows of one task set. The daemon routes the
-// lines; the panel only draws what it is given.
+// lane merges in or forks out). A row is a node (decision 246): a card in no set, with its id, state,
+// title and links, or a task set, a box with its id, kind, state and links on the first line and one
+// line for each card. The links say what each line down is (`→ ts001: depends, 2 shared files`); a
+// target that is not drawn is marked `(not shown)`. States have decision 149's colours. The daemon
+// makes the nodes and routes the lines; the panel only draws what it is given.
 // Search (decision 217): a field above the graph. A text matches a task's id (t238, 238), its task
 // set (ts144) or a part of its title, without upper and lower case. The rows that match are
-// marked and the view moves to the first; Enter goes to the next, after the last to the first.
+// marked (a set when one of its cards matches, the card too) and the view moves to the first;
+// Enter goes to the next, after the last to the first.
 // No match: a line says so, and names the All tasks switch while it is off.
 
 import { View, div, svg } from "gpui-kit";
@@ -379,6 +381,7 @@ function reasonOf(task) {
 }
 // Decision 217: the keys ("folder|id") of the graph rows the search text matches, in the order the
 // graph shows them: by id (t238), number (238), task set (ts144), the row's label, or a part of the title.
+// A row is a task set with its cards or a card in no set (decision 246); a set matches when a card of it does.
 function searchMatches(folders, graphs, text) {
   const q = String(text ?? "").trim().toLowerCase();
   if (!q) return [];
@@ -386,7 +389,17 @@ function searchMatches(folders, graphs, text) {
   const hit = (g) => [low(g.id), low(g.set_id), low(g.label)].includes(q)
     || (/^\d+$/.test(q) && /^t\d+$/.test(low(g.id)) && Number(low(g.id).slice(1)) === Number(q))
     || low(g.title).includes(q);
-  return folders.flatMap((f) => (graphs[f]?.data?.rows ?? []).filter(hit).map((g) => `${f}|${g.id}`));
+  const found = (g) => hit(g) || (g.cards ?? []).some(hit);
+  return folders.flatMap((f) => (graphs[f]?.data?.rows ?? []).filter(found).map((g) => `${f}|${g.id}`));
+}
+// The cards of the graph's rows: those of the sets, and the rows that are a card.
+const graphCards = (rows) => rows.flatMap((g) => (g.cards ? g.cards.map((c) => ({ ...c, set_id: g.id, label: c.id })) : [g]));
+// What the lines down from a graph row are: "→ ts001: depends, 2 shared files", a target not drawn as "(not shown)".
+function linkTexts(g) {
+  const hidden = g.hidden ?? [], links = (g.links ?? []).filter((l) => l.label);
+  const rest = hidden.filter((x) => !links.some((l) => l.to === x));
+  const said = links.map((l) => `→ ${l.to}${hidden.includes(l.to) ? " (not shown)" : ""}: ${l.label}`);
+  return rest.length ? [...said, `dep ${rest.join(", ")} (not shown)`] : said;
 }
 // The match after `at`, the first again after the last; null without matches.
 const nextMatch = (matches, at) => (matches.length ? matches[(matches.indexOf(at) + 1) % matches.length] : null);
@@ -1190,7 +1203,9 @@ export default class Queue extends View {
     // Decision 149: the colours of the state diagram. [colour, style]: "fill" is a coloured
     // background with the theme's background as text; "border" is a coloured border and text;
     // no style is plain coloured text.
-    const statusColor = (s) => ({ draft: [t.muted], dropped: [t.muted], proposed: [t.ansi3], "proposed-drop": [t.ansi3], blocked: [t.ansi3], approved: [t.ansi4, "border"], running: [t.ansi4, "fill"], submitted: [t.ansi4, "fill"], reviewed: [t.ansi4, "fill"], rework: [t.ansi1, "border"], failed: [t.ansi1, "fill"], rejected: [t.ansi1, "fill"], verified: [t.ansi2, "border"], merged: [t.ansi2, "fill"], reverted: [t.ansi5] }[s] ?? [t.muted]);
+    const statusColor = (s) => ({ draft: [t.muted], dropped: [t.muted], proposed: [t.ansi3], "proposed-drop": [t.ansi3], blocked: [t.ansi3], approved: [t.ansi4, "border"], running: [t.ansi4, "fill"], submitted: [t.ansi4, "fill"], reviewed: [t.ansi4, "fill"], rework: [t.ansi1, "border"], failed: [t.ansi1, "fill"], rejected: [t.ansi1, "fill"], verified: [t.ansi2, "border"], merged: [t.ansi2, "fill"], reverted: [t.ansi5],
+      // the states of a task set that are no status of a task (the graph's set rows)
+      open: [t.ansi4, "border"], started: [t.ansi4, "fill"], ended: [t.ansi2, "border"] }[s] ?? [t.muted]);
 
     const badge = (text, color, style) => {
       const c = color ?? t.muted;
@@ -1442,7 +1457,9 @@ export default class Queue extends View {
     const ROW = 24, LINE = 2, MAX_CELL = 14, MIN_CELL = 8, LANES_WIDTH = 176; // the strip of lanes shrinks its cells to fit LANES_WIDTH
     const LANE_COLORS = [t.ansi4, t.ansi5, t.ansi2, t.ansi3, t.ansi6, t.ansi1];
     const laneColor = (c) => LANE_COLORS[c % LANE_COLORS.length];
-    const graphRow = (folder, g, cols, i, rows) => {
+    // A row of the graph (decision 246): a card in no set, or a task set as a box that lists its cards. The lines
+    // that go on below a set's first line go past its cards.
+    const graphRow = (folder, g, cols) => {
       const CELL = Math.max(MIN_CELL, Math.min(MAX_CELL, Math.floor(LANES_WIDTH / cols))), NODE = Math.min(9, CELL - 1);
       const n = g.col ?? 0, lin = g.lanes_in ?? [], lout = g.lanes_out ?? [];
       const merges = [], forks = [];
@@ -1471,29 +1488,53 @@ export default class Queue extends View {
         }
         cells.push(cell);
       }
-      // The task set's bracket: one per run of neighbouring rows of the same set, tsNNN on its middle row.
-      const same = (j) => j >= 0 && j < rows.length && g.set_id != null && rows[j].set_id === g.set_id;
-      const first = g.set_id != null && !same(i - 1), last = g.set_id != null && !same(i + 1);
-      let from = i, to = i;
-      while (same(from - 1)) from--;
-      while (same(to + 1)) to++;
-      const bracket = div().flex_none().w(7).h(ROW).when(g.set_id != null, (el) => el.border_r(1).border_color(t.muted)
-        .when(first, (el) => el.border_t(1)).when(last, (el) => el.border_b(1)));
-      const hidden = Array.isArray(g.hidden) ? g.hidden : [];
-      const picked = this.graphOpen[folder] === g.id;
+      // The lines that go past a set's cards.
+      const past = () => h_flex().flex_none().h(ROW).children(Array.from({ length: cols }, (_, c) => {
+        const cell = div().relative().flex_none().w(CELL).h(ROW);
+        return lout[c] == null ? cell : cell.child(div().absolute().left(x0).top(0).w(LINE).h(ROW).bg(laneColor(c)));
+      }));
       const found = matches.includes(`${folder}|${g.id}`), at = this.searchAt === `${folder}|${g.id}`;
-      return h_flex().id(`graph-${folder}|${g.id}`).h(ROW).w_full().flex_none().items_center().gap(6).rounded(6).cursor_pointer()
-        .when(picked, (el) => el.bg(t.raised)).when(found, (el) => el.bg(t.accent + (at ? "40" : "1f")))
-        .hover((s) => s.bg(t.hover))
-        .on_click((_e, cx) => { this.graphOpen = { ...this.graphOpen, [folder]: picked ? null : g.id }; this.revertPlan = null; cx.notify(); })
-        .child(h_flex().flex_none().h(ROW).children(cells))
-        .child(div().flex_none().text_size(11.5).text_color(t.dim).child(g.label ?? g.id))
+      const select = (id, cx) => { this.graphOpen = { ...this.graphOpen, [folder]: this.graphOpen[folder] === id ? null : id }; this.revertPlan = null; cx.notify(); };
+      const marked = (el, on) => el.when(on, (x) => x.bg(t.accent + (at ? "40" : "1f")));
+      const links = linkTexts(g);
+      const said = (el) => el.when(links.length > 0, (x) => x.child(div().id(`graph-links-${folder}|${g.id}`).flex_none().max_w(280).truncate()
+        .text_size(10.5).text_color(t.dim).tooltip(links.join("\n")).child(links.join("; "))));
+      const title = (id, text) => div().id(`graph-title-${folder}|${id}`).flex_1().min_w(0).truncate().text_size(12.5).tooltip(text).child(text);
+      const archived = (card) => (el) => el.when(archivedRow(card, this.projects[folder]?.data?.tasks ?? [], this.graphs[folder]?.all), (x) => x.child(badge("archived")));
+      if (!g.cards) {
+        const picked = this.graphOpen[folder] === g.id;
+        return said(archived(g)(marked(h_flex().id(`graph-${folder}|${g.id}`).h(ROW).w_full().flex_none().items_center().gap(6).rounded(6).cursor_pointer()
+          .when(picked, (el) => el.bg(t.raised)), found)
+          .hover((s) => s.bg(t.hover))
+          .on_click((_e, cx) => select(g.id, cx))
+          .child(h_flex().flex_none().h(ROW).children(cells))
+          .child(div().flex_none().text_size(11.5).text_color(t.dim).child(g.label ?? g.id))
+          .child(badge(g.status ?? "?", ...statusColor(g.status))))
+          .child(title(g.id, g.title || g.id)));
+      }
+      // The set's box: its sides are drawn line by line, beside the lanes.
+      const box = (el) => el.flex_1().min_w(0).h(ROW).items_center().gap(6).px(6).border_l(1).border_r(1).border_color(t.muted);
+      const head = said(marked(box(h_flex()).border_t(1), found)
+        .child(div().flex_none().text_size(11.5).child(g.label ?? g.id))
+        .child(div().flex_none().text_size(10.5).text_color(t.dim).child(g.kind ?? ""))
         .child(badge(g.status ?? "?", ...statusColor(g.status)))
-        .when(archivedRow(g, this.projects[folder]?.data?.tasks ?? [], this.graphs[folder]?.all), (el) => el.child(badge("archived")))
-        .child(div().id(`graph-title-${folder}|${g.id}`).flex_1().min_w(0).truncate().text_size(12.5).tooltip(g.title ?? g.id).child(g.title || g.id))
-        .when(hidden.length > 0, (el) => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child(`dep ${hidden.join(", ")} (not shown)`)))
-        .child(bracket)
-        .child(div().flex_none().w(44).text_size(10.5).text_color(t.dim).child(g.set_id != null && i === from + Math.floor((to - from) / 2) ? g.set_id : ""));
+        .child(div().flex_1()));
+      const lines = g.cards.map((c, k) => {
+        const cardFound = searchMatches([folder], { [folder]: { data: { rows: [c] } } }, query).length > 0;
+        const line = archived(c)(box(h_flex()).id(`graph-card-${folder}|${c.id}`).cursor_pointer()
+          .when(this.graphOpen[folder] === c.id, (el) => el.bg(t.raised))
+          .when(k === g.cards.length - 1, (el) => el.border_b(1))
+          .when(cardFound, (el) => el.bg(t.accent + "1f"))
+          .hover((s) => s.bg(t.hover))
+          .on_click((_e, cx) => select(c.id, cx))
+          .child(div().flex_none().text_size(11.5).text_color(t.dim).child(c.id))
+          .child(badge(c.status ?? "?", ...statusColor(c.status))))
+          .child(title(c.id, c.title || c.id));
+        return h_flex().w_full().flex_none().gap(6).child(past()).child(line);
+      });
+      return v_flex().id(`graph-${folder}|${g.id}`).w_full().flex_none().pb(4)
+        .child(h_flex().w_full().flex_none().gap(6).child(h_flex().flex_none().h(ROW).children(cells)).child(head))
+        .children(lines);
     };
     // The graph's children of the scroll area. Each row is one of them (scroll_to_item reaches
     // only direct children); `at` gets each row's index, by "folder|id".
@@ -1508,7 +1549,7 @@ export default class Queue extends View {
         else if (!rows2.length) blocks.push(div().px(8).py(6).text_size(12).text_color(t.dim).child("No tasks"));
         else {
           // The selected task's detail sits above the graph (decision 169): the list's opened-row content.
-          const sel = this.graphOpen[f], g = sel == null ? null : rows2.find((x) => x.id === sel);
+          const sel = this.graphOpen[f], g = sel == null ? null : graphCards(rows2).find((x) => x.id === sel);
           if (g) {
             const tasks = this.projects[f]?.data?.tasks ?? [], key = `${f}|${g.id}`;
             const task = tasks.find((x) => x.id === g.id) ?? { ...g, archived: archivedRow(g, tasks, gr.all) };
@@ -1527,9 +1568,10 @@ export default class Queue extends View {
                 .line_height("16px").text_color(t.ansi1).whitespace_normal().child(err))));
           }
           blocks.push(div().h(4).flex_none());
-          rows2.forEach((x, i) => {
-            at.set(`${f}|${x.id}`, blocks.length);
-            blocks.push(div().px(8).flex_none().child(graphRow(f, x, cols, i, rows2)));
+          rows2.forEach((x) => {
+            // a set's block is also where each of its cards is
+            for (const id of [x.id, ...(x.cards ?? []).map((c) => c.id)]) at.set(`${f}|${id}`, blocks.length);
+            blocks.push(div().px(8).flex_none().child(graphRow(f, x, cols)));
           });
         }
       }

@@ -92,6 +92,12 @@ a 10px radius. Colours are theme names.
   failure, a rejection, ...), and the buttons its state allows. A failed command's error output shows under the row on an `ansi1` tint.
   A blocked task shows its reason under its row, opened or not. The task opened in
   the Graph shows the same.
+- **The Graph** draws task sets and the cards in no set. A card in no set is one row:
+  the lanes, its id, state, title and links. A task set is a box: its id, kind, state
+  and links on the first line, then one line per card with id, state and title; a
+  click on a card line opens it above the Graph. The links say what each line down
+  is, such as "→ ts001: depends, 2 shared files"; a target that is not drawn is
+  marked "(not shown)".
 - **Search**, above the Graph: a 22px field on `raised`, with `2/5` (the match the
   view is at, of how many) at its right. The rows that match are tinted `accent`,
   the one the view is at more strongly. With no match a line says so, and while
@@ -148,7 +154,8 @@ a 10px radius. Colours are theme names.
 - **Why a task is in its state** is `reason` of the task in `aq status --json`; with an
   `aq` whose status has no `reason`, a blocked task shows its `blocked_reason`.
 - **Search** looks in the graph that is shown: a text matches a task's id (`t238`, `238`),
-  its task set (`ts144`) or a part of its title, without upper and lower case. Typing moves
+  its task set (`ts144`) or a part of its title, without upper and lower case; a card
+  inside a set marks the set, and its own line. Typing moves
   the view to the first match, Enter to the next and after the last to the first again; an
   empty field takes the marks away. A refresh keeps the text.
 - **Cards per day** comes from `aq report stats --json --since 7d`, read when the block
