@@ -38,6 +38,8 @@ a 10px radius. Colours are theme names.
   one on an `ansi1` tint with the file of its output).
 - **Tabs**, 20px, 11.5px, the picked one on `raised`: the project you're in
   (by name), then **All**.
+- **Session line**, under the tabs, 11px `dim`, only in a space on another computer
+  that no slot matches: "Session on <machine>: showing <project>".
 - **Groups**: Needs you, Blocked, To review, Ready, one per task set, Set review, In
   progress, Drafts, and Done (folded, with a chevron and its count). Each but a task
   set's has a 26px head in 11px `dim` with its count.
@@ -83,7 +85,17 @@ a 10px radius. Colours are theme names.
 ## How it behaves
 
 - **The project you're in** is the focused terminal's folder (else the shown
-  space's), as its git repo's main checkout. Spaces on other computers have none.
+  space's), as its git repo's main checkout.
+- **A session on another computer** (a space there, such as a worker's): the focused
+  folder (else the space's) is looked up among the slots of the projects the panel
+  shows, on that machine: `sets[].machine` and `sets[].slot` of `aq status --json`,
+  then the tasks' `run_machine` and `workdir`. A machine of the config is Herdr's
+  machine that its `herdr` names (`merged.json`), else the one of the same name. The
+  slot and any folder below it match, and the panel shows that project with the set
+  opened: a set with more than one card is scrolled to, the card of a one-card set is
+  opened, and in the Graph the set's first card is selected. This happens once per
+  set, so what you close or scroll afterwards stays. With no match the panel keeps
+  the project it showed last (also over a restart), under the session line.
 - **A project has a queue** when it has `.aq_config/00-queue.user.toml`. The panel
   runs `aq` with `AQ_PROJECT` set to the project. `aq` and `disk_watch` are found on
   the `PATH` of your shell (`$SHELL -c`), here and on other machines.

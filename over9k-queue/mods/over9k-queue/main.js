@@ -10,7 +10,9 @@
 // tasks/, results/ or review/ change (watchFolder), and every 30s.
 // Two tabs: the project you're in (the first of its worktree, its repo's main checkout and
 // the repo's other worktrees that has `.aq_config/00-queue.user.toml`), and All (the sidebar's pinned projects that have one,
-// and the one you're in; each row names its project). The config's values are read
+// and the one you're in; each row names its project). In a space on another computer, the one you're
+// in is the project whose set or task has its slot there, with that set opened; none: the last one
+// stays, under "Session on <machine>: showing <project>". The config's values are read
 // from `.aq_config/merged.json`, which aq writes (decision 189); while a project has
 // no merged.json, the panel says its queue has not been started and runs no aq for it.
 // Groups: Needs you, Blocked (with its reason), To review (auto-approved), Ready, one per task set, Set review,
@@ -275,6 +277,26 @@ function messageArgs(action, on) {
   if (action === "dismiss") return ["inbox", "--dismiss"];
   return ["queue", "set", "auto_messages", on ? "off" : "on"];
 }
+// The project and task set of a space on another computer (queue_panel.zh 2.2 item 4): `machine` as
+// Herdr names it, `folder` there, from [[project, { data, herdr }]] (`herdr`: the config's machine
+// name -> Herdr's). The slots of the live sets first, then the tasks' workdirs; the slot itself and
+// any folder below it match. { project, set: its id or null }, or null.
+function sessionMatch(projects, machine, folder) {
+  const inside = (slot) => {
+    const root = String(slot ?? "").replace(/\/+$/, "");
+    return root !== "" && (folder === root || folder.startsWith(`${root}/`));
+  };
+  const there = (p, name) => Boolean(name) && (p.herdr?.[name] ?? name) === machine;
+  for (const [project, p] of projects) {
+    const set = p.data?.sets?.find((x) => there(p, x.machine) && inside(x.slot));
+    if (set) return { project, set: set.id };
+  }
+  for (const [project, p] of projects) {
+    const task = p.data?.tasks?.find((x) => there(p, x.run_machine || p.data.project?.local_machine) && inside(x.workdir));
+    if (task) return { project, set: task.set_id ?? null };
+  }
+  return null;
+}
 // Why a task is in its state: `reason` of `aq status --json`; an aq whose status has none still
 // gives a blocked task's `blocked_reason`. null: nothing to show.
 function reasonOf(task) {
@@ -350,7 +372,10 @@ export default class Queue extends View {
     try { this.mode = localStorage.getItem("queue.mode") === "all" ? "all" : "here"; } catch { this.mode = "here"; }
     this.here = null; // the project you're in (a main checkout or a worktree), or null
     this.hereFrom = null;
-    this.projects = {}; // folder -> { queue: bool, unstarted: bool (no MERGED yet), data: aq status --json, error }
+    this.session = null; // the active space on another computer: { machine, matched: a slot has its folder }
+    this.openedFor = null; // "machine|project|set" of the set last opened for such a space
+    this.scrollTo = null; // that set, for the next frame to scroll to: { list: key, graph: key }
+    this.projects = {}; // folder -> { queue: bool, unstarted: bool (no MERGED yet), data: aq status --json, herdr, error }
     try { this.view = localStorage.getItem("queue.view") === "graph" ? "graph" : "list"; } catch { this.view = "list"; }
     try { this.graphAll = localStorage.getItem("queue.graphAll") === "1"; } catch { this.graphAll = false; }
     this.graphs = {}; // folder -> { all, data: aq report graph --json } or { all, error }
@@ -426,10 +451,11 @@ export default class Queue extends View {
 
   // The project you're in: the focused terminal's folder (else the shown
   // space's), as the folder HERE gives for it: the worktree of its repo that has a
-  // queue, else the main checkout. Spaces on other computers: none.
+  // queue, else the main checkout. A space on another computer: findThere.
   findHere(cx) {
     const f = focused(), s = spaces().find((x) => x.active);
-    if (s?.machine) { if (this.here !== null) { this.here = null; this.hereFrom = null; this.reload(); } return; }
+    if (s?.machine) return this.findThere(s.machine, (f?.cwd || s.folder || "").replace(/\/+$/, ""), cx);
+    if (this.session) { this.session = null; this.openedFor = null; this.scrollTo = null; this.hereFrom = null; cx.notify(); }
     const from = (f?.cwd || s?.folder || home()).replace(/\/+$/, "");
     if (from === this.hereFrom) { if (this.here) cx.notify(); return; } // redraw: the "Ns ago" grows
     this.hereFrom = from;
@@ -437,14 +463,51 @@ export default class Queue extends View {
       const r = await exec("sh", ["-c", HERE, "sh", from, CONFIG]).catch(() => null);
       if (this.hereFrom !== from) return;
       const here = fix((r?.stdout ?? "").trim() || from).replace(/\/+$/, "") || null;
-      if (here === this.here) return;
-      this.autoImplArmed = false;
-      this.autoDecideArmed = false;
-      this.headerMsg = null;
-      this.here = here === home() ? null : here;
-      this.reload();
-      cx.notify();
+      this.setHere(here === home() ? null : here, cx);
     });
+  }
+
+  // The project you're in changes. The last one is kept (also over a restart) for findThere.
+  setHere(here, cx) {
+    if (here === this.here) return;
+    this.autoImplArmed = false;
+    this.autoDecideArmed = false;
+    this.headerMsg = null;
+    this.here = here;
+    if (here) try { localStorage.setItem("queue.here", here); } catch {}
+    this.reload();
+    cx.notify();
+  }
+
+  // A space on another computer: the project whose slot there has the folder, with that set opened;
+  // none: the project shown last stays. Run every second, as the sets are read after the panel
+  // starts and change; a set is opened once, so what you do in the panel afterwards stays.
+  findThere(machine, folder, cx) {
+    this.hereFrom = null; // a local folder's lookup that still runs is dropped
+    const match = sessionMatch(Object.entries(this.projects), machine, folder);
+    this.session = { machine, matched: Boolean(match) };
+    if (match) {
+      this.setHere(match.project, cx);
+      const key = `${machine}|${match.project}|${match.set}`;
+      if (key !== this.openedFor) { this.openedFor = key; this.openSet(match.project, match.set); }
+    } else if (!this.here) {
+      let last = null;
+      try { last = localStorage.getItem("queue.here"); } catch {}
+      if (last) this.setHere(last, cx);
+    }
+    cx.notify();
+  }
+
+  // A set with more than one card shows with its cards: scroll to it. A set of one card has no
+  // group: its card's row opens. In the graph its first card is selected.
+  openSet(folder, id) {
+    const set = this.projects[folder]?.data?.sets?.find((x) => x.id === id);
+    const card = set?.cards?.[0];
+    if (!card) return;
+    const one = set.cards.length === 1;
+    if (one) { this.open = `${folder}|${card}`; this.revertPlan = null; }
+    this.graphOpen = { ...this.graphOpen, [folder]: card };
+    this.scrollTo = { list: `${folder}|${one ? card : set.id}`, graph: `${folder}|${card}` };
   }
 
   reload() { this.kick?.(); }
@@ -493,7 +556,8 @@ export default class Queue extends View {
       const r = await aq(folder, ["status", "--json"]).catch((e) => ({ code: -1, stderr: String(e) }));
       const data = r?.code === 0 ? parse(r.stdout) : null;
       if (data && routes.has(folder)) this.localizeNotes(data, configs[i]);
-      next[folder] = data ? { queue: true, data, checkedAt: Date.now() } : { queue: true, error: errText(r, "aq status failed") };
+      const herdr = Object.fromEntries(Object.entries(configs[i]?.machines ?? {}).filter(([, m]) => m?.herdr).map(([name, m]) => [name, m.herdr]));
+      next[folder] = data ? { queue: true, data, herdr, checkedAt: Date.now() } : { queue: true, error: errText(r, "aq status failed") };
     }));
     this.projects = next;
     this.prunePicked();
@@ -1141,13 +1205,16 @@ export default class Queue extends View {
     const matches = this.view === "graph" ? this.searchFound() : [];
     if (this.view === "graph" && !matches.includes(this.searchAt)) this.searchTo(matches[0] ?? null);
 
+    // The list's rows and set heads that can be scrolled to: element -> "folder|id".
+    const marks = new Map();
+    const marked = (el, key) => { marks.set(el, key); return el; };
     const row = (r) => {
       const { task, folder, project: proj } = r, machine = machineLabel(task, proj), key = `${folder}|${task.id}`, opened = this.open === key;
       const agent = agentOf(task), fail = task.status === "failed" ? this.failTab(task.id) : null;
       const repo = task.repo && task.repo.replace(/\/+$/, "") !== (routes.get(folder)?.path ?? folder).replace(/\/+$/, "") ? task.repo.split("/").pop() : null;
       const err = this.errors[key];
       const conflict = Boolean(task.merge_conflict) && !isOver(task);
-      return v_flex().id(`row-${key}`).rounded(8).when(opened, (el) => el.bg(t.raised))
+      return marked(v_flex().id(`row-${key}`).rounded(8).when(opened, (el) => el.bg(t.raised))
         .child(h_flex().id(`head-${key}`).min_h(28).px(8).gap(7).items_center().rounded(8).cursor_pointer()
           .hover((s) => s.bg(t.hover))
           .on_click((_e, cx) => { this.open = opened ? null : key; this.revertPlan = null; cx.notify(); })
@@ -1171,7 +1238,7 @@ export default class Queue extends View {
         .when(opened, (el) => el.child(detail(r, key)))
         // A command that failed: its error output, under the row.
         .when(Boolean(err), (el) => el.child(div().mx(8).mb(6).px(8).py(5).rounded(6).bg(t.ansi1 + "1f").text_size(11.5)
-          .line_height("16px").text_color(t.ansi1).whitespace_normal().child(err)));
+          .line_height("16px").text_color(t.ansi1).whitespace_normal().child(err))), key);
     };
 
     const section = (k, label) => {
@@ -1215,7 +1282,7 @@ export default class Queue extends View {
           .child(div().flex_1().min_w(0).text_color(t.dim).child(`${set.cards.length} cards`))
           .when(this.mode === "all", (el) => el.child(div().flex_none().max_w(90).truncate().text_size(10.5).text_color(t.muted).child(this.name(folder)))))
         .child(setBody(set, key));
-      return [head, v_flex().id(`set-cards-${key}`).pl(10).children(cards.map(row))];
+      return [marked(head, key), v_flex().id(`set-cards-${key}`).pl(10).children(cards.map(row))];
     };
     // The list: the state groups, with Ready and the task sets after the ones that need you.
     const listKids = () => GROUPS.flatMap(([k, label]) => (k === "setreview"
@@ -1525,6 +1592,12 @@ export default class Queue extends View {
     const unstarted = (showHere ? [this.here] : Object.keys(this.projects)).filter((f) => this.projects[f]?.unstarted);
     const graphAt = new Map();
     const graphKids = this.view === "graph" && !noQueue ? graphBlocks(graphAt) : [];
+    const kids = this.view === "graph" ? graphKids : listKids();
+    // The set of a session's slot: scrolled to once it is drawn.
+    if (this.scrollTo && !noQueue) {
+      const i = this.view === "graph" ? graphAt.get(this.scrollTo.graph) ?? -1 : kids.findIndex((el) => marks.get(el) === this.scrollTo.list);
+      if (i >= 0) { this.scroll.scroll_to_item(unstarted.length + errorsShown.length + i); this.scrollTo = null; }
+    }
     if (this.view === "graph" && !noQueue) {
       // The scroll area's children before the graph's: the unstarted and error lines.
       const to = graphAt.get(this.searchScroll);
@@ -1600,6 +1673,8 @@ export default class Queue extends View {
         .child(tab("view-list", "List", this.view === "list", (cx) => this.setView("list", cx)))
         .child(tab("view-graph", "Graph", this.view === "graph", (cx) => this.setView("graph", cx)))
         .when(this.view === "graph", (el) => el.child(div().id("graph-all").tooltip("Also the tasks that ended more than 24 hours ago and the archived ones (aq report graph --all)").child(tab("graph-all-sw", "All tasks", this.graphAll, (cx) => this.setGraphAll(!this.graphAll, cx))))))
+      .when(Boolean(this.session && !this.session.matched && this.here), (el) => el.child(div().id("session-line").flex_none().px(16).pt(4)
+        .text_size(11).text_color(t.dim).whitespace_normal().child(`Session on ${this.session.machine}: showing ${this.name(this.here)}`)))
       .when(this.view === "graph" && !noQueue, (el) => el.child(searchBar()))
       .child(v_flex().id("queue-scroll").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.scroll).px(8).pb(8)
         .when(noQueue && !hereP.unstarted, (el) => el.child(div().px(8).py(6).text_size(12).text_color(t.dim).child(`No queue in this project (no ${CONFIG} in ${this.name(this.here)})`)))
@@ -1608,7 +1683,7 @@ export default class Queue extends View {
           .child(`${this.name(f)}: ${this.projects[f].error}`)))
         .when(this.view === "list" && !noQueue && !rows.length && !errorsShown.length && (shownFolders.length || !unstarted.length), (el) => el.child(div().px(8).py(6).text_size(12).text_color(t.dim)
           .child(shownFolders.length ? "No tasks" : "No pinned project has a queue")))
-        .children(this.view === "graph" ? graphKids : listKids()))
+        .children(kids))
       .when(Boolean(this.queueFolder()), (el) => el.child(cardsBlock()).child(roleBlock()))
       .child(footer());
   }
