@@ -16,6 +16,13 @@ a 10px radius. Colours are theme names.
   - On the right: the lowest free space over every machine and volume
     (`ansi2` ok, `ansi3` warn, `ansi1` critical), and the project's mode
     (`unattended` in `ansi3`).
+- **Switches**, in the header, for the project you're in: `auto_ready`, `auto_impl`,
+  `auto_decide`, `auto_merge` and `merge_test`, in the order of the work, then the
+  max-hours box. Each says `on` (`ansi2` text and border) or `off` (`muted`), as
+  `auto_messages` below does too. Beside `auto_impl`, in 10.5px `dim`: "since MM-DD
+  HH:MM" while it is on, and the last tick ("tick MM-DD HH:MM ok", or "failed" in
+  `ansi1`). `merge_test` is greyed out ("no test command in the config") while the
+  config has no `merge_test_command`.
 - **Messages for design**, in the header under its switches, for the project you're
   in: "messages for design N" (10.5px, `dim`), then one chip per kind of waiting
   message with its count (`blocked 2`). A click on a chip shows that kind's texts,
@@ -23,16 +30,32 @@ a 10px radius. Colours are theme names.
   Below: **Send** (`accent`), **Dismiss** and the switch `auto_messages: on|off`.
   With no message waiting it shows 0, and Send and Dismiss are `dim` and do nothing.
   With an `aq` whose status has no `messages`, none of this shows.
+- **Above the tabs**, under the banners for a jammed queue and an `aq` of another
+  version: a block on an `ansi3` tint for each machine with slots that are not set up
+  (each slot, why, and the command to run), then a line for the last merge test of
+  each integration branch (branch, commit, state; a green dot while it runs; a failed
+  one on an `ansi1` tint with the file of its output).
 - **Tabs**, 20px, 11.5px, the picked one on `raised`: the project you're in
   (by name), then **All**.
-- **Groups**: Needs you, In progress, Drafts, and Done (folded, with a chevron
-  and its count). Each has a 26px head in 11px `dim` with its count.
+- **Groups**: Needs you, Blocked, To review, Ready, one per task set, Set review, In
+  progress, Drafts, and Done (folded, with a chevron and its count). Each but a task
+  set's has a 26px head in 11px `dim` with its count.
+  - **Ready:** the cards design marked finished that are in no task set yet. While
+    `auto_ready` is off, its head says "waits for auto_ready (off)" in `ansi3`.
+  - **A task set** with more than one card: a head with its id (semibold), where it
+    is (a badge: running, waiting, code review, merge conflict, ...), its machine and
+    how many cards it has, then its slot, its branch, a link to each of its agents and
+    what it waits for (`ansi3`). Its cards are below it, indented, each with its own
+    state.
 - **Rows**, 28px each: the id (`dim`), the title (12.5px, one line), `×N` in
   `ansi1` when it has failed, a green dot while an agent works on it, a role
-  badge and a state badge (coloured by state), the task's repo when it isn't
+  badge and a state badge (coloured by state), `test: <state>` when its merge is
+  tested (with the green dot while the test runs), the task's repo when it isn't
   the project, and in All the project's name.
-- **An opened row**, on `raised`: the plan delta, links to the task's files
-  (Card, Result, Review, Finding check, Acceptance, Analysis), "Go to <agent>"
+- **An opened row**, on `raised`: the plan changes, the facts that are set (Ready,
+  Held with who, when and why, Merge test, Commits as short ids, Workdir, GPUs, Retry
+  note, Accepted), its task set when that set has no group of its own, links to the
+  task's files (Card, Result, Review, Finding check, Acceptance, Analysis), "Go to <agent>"
   or "Go to FAIL-<id>", why the task is in its state (`ansi3`, when aq gives a
   reason: a proposed drop, a failure, a rejection, ...), and the buttons its state
   allows. A failed command's error output shows under the row on an `ansi1` tint.
@@ -82,11 +105,19 @@ a 10px radius. Colours are theme names.
   is opened and, while it is open, with every refresh of the panel.
 - **Groups:** proposed, proposed-drop and failed need you; verified impl tasks
   too when the project doesn't merge on its own (`auto_merge` off). Exp tasks
-  end at verified, review tasks at reviewed.
+  end at verified, review and analysis tasks at reviewed.
+- **Task sets** are `sets` of `aq status --json` (the sets that are not over). The
+  cards of a set with more than one card show only under it, except one that waits to
+  be reviewed, which stays in To review. The header's counts still count every task
+  by its state.
+- **A field an older `aq` doesn't have** is not shown: without `sets` the list is as
+  before, and the `auto_ready` and `merge_test` switches are hidden without theirs.
 - **Buttons:**
   - proposed: Approve (`aq task approve`), a reason box and Reject (`aq task reject`).
   - proposed-drop: Drop (`aq task approve`) or Keep the task (`aq task reject`).
   - verified impl without auto-merge: Keep (`aq task keep`).
+  - Switches: `auto_ready`, `auto_merge` and `merge_test` take one click; turning
+    `auto_impl` or `auto_decide` on takes a second (`aq queue set <key> on|off`).
   - Messages for design: Send (`aq inbox --send`), Dismiss (`aq inbox --dismiss`) and
     the switch (`aq queue set auto_messages on|off`), one click each. They are yours
     alone, so they ask for the aq password as the other such buttons do; a command

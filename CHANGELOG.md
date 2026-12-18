@@ -6,6 +6,10 @@ each one is a single line that reads on its own. Pictures, the README and
 tools/pictures don't need a release: installs don't use them, so they go out
 with the next real one.
 
+## Unreleased
+
+- Queue: task sets with what they wait for, ready cards, merge tests, unset slots and more of each task, plus auto_ready and merge_test switches
+
 ## 0.5.0
 
 - Chat view: any agent's session as a chat, a click from its CLI; pictures and files shown, model, effort and mode a click away, questions answered with a click, and the mic with Superwhisper
