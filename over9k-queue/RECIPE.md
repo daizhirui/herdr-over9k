@@ -10,32 +10,43 @@ never writes a task file.
 The panel docks on the right, 368px wide, on `background` with a 1px `border` and
 a 10px radius. Colours are theme names.
 
-- **Header**, 42px, with a 1px `border` below:
-  - "Queue" in semibold, then outlined badges (10px, `muted`) counting the tasks
-    that need you, are in progress, or are drafts.
-  - On the right: the lowest free space over every machine and volume
-    (`ansi2` ok, `ansi3` warn, `ansi1` critical), and the project's mode
-    (`unattended` in `ansi3`).
-- **Switches**, in the header, for the project you're in: `auto_ready`, `auto_impl`,
-  `auto_decide`, `auto_merge` and `merge_test`, in the order of the work, then
-  "auto_impl total time [ ] hours", the box for that limit. Each says `on` (`ansi2` text and border) or `off` (`muted`), as
-  `auto_messages` below does too. Beside `auto_impl`, in 10.5px `dim`: "since MM-DD
-  HH:MM" while it is on, and the last tick ("tick MM-DD HH:MM ok", or "failed" in
-  `ansi1`). `merge_test` is greyed out ("no test command in the config") while the
-  config has no `merge_test_command`.
-- **Messages for design**, in the header under its switches, for the project you're
-  in: "messages for design N" (10.5px, `dim`), then one chip per kind of waiting
-  message with its count (`blocked 2`). A click on a chip shows that kind's texts,
-  each with its time, on `raised` (scrolling past 160px); another click hides them.
-  Below: **Send** (`accent`), **Dismiss** and the switch `auto_messages: on|off`.
-  With no message waiting it shows 0, and Send and Dismiss are `dim` and do nothing.
-  With an `aq` whose status has no `messages`, none of this shows.
-- **Above the tabs**, the notices stand one under another, each only as high as its
-  text (a long one scrolls); the tabs and the list take the rest of the height. Under
-  the banners for an `aq` of another version and a jammed queue: a block on an `ansi3` tint for each machine with slots that are not set up
-  (each slot, why, and the command to run), then a line for the last merge test of
-  each integration branch (branch, commit, state; a green dot while it runs; a failed
-  one on an `ansi1` tint with the file of its output).
+- **Header**, with a 1px `border` below. From the top:
+  1. "Queue" in semibold, the project you're in (`muted`), "daemon running" or
+     "daemon not running" (`ansi1`), the last tick ("tick 20:18 ok", or "failed" in
+     `ansi1`), then outlined badges (10px, `muted`) counting the tasks that need
+     you, are in progress, or are drafts. On the right: the tokens used, and the
+     lowest free space over every machine and volume (`ansi2` ok, `ansi3` warn,
+     `ansi1` critical). It wraps when the panel is too narrow. A time of today is
+     HH:MM, of another day MM-DD HH:MM.
+  2. **The switches only**, for the project you're in: `auto_ready`, `auto_impl`,
+     `auto_decide`, `auto_merge` and `merge_test`, in the order of the work. Each
+     says `on` (`ansi2` text and border) or `off` (`muted`), as `auto_messages`
+     below does too. `merge_test` is greyed out ("no test command in the config")
+     while the config has no `merge_test_command`.
+  3. **`auto_impl`'s details**, always, in 10.5px `dim`, so the limit can be set
+     before `auto_impl` is on. Off: "auto_impl total time [ ] hours", with the box
+     for that limit. On: "auto_impl on since 18:00 · total time [3] hours · ends
+     21:00"; with an empty box there is no limit and no "ends". The end is
+     `auto_impl_since` plus `auto_impl_max_hours`, so a new value moves it at once.
+     Why `auto_impl` stopped itself is a line under it in `ansi3`.
+  4. **Confirms and errors** stand under the line they belong to: the second-click
+     confirms and a switch's error under the switches, the hours box's under its
+     line, Send's and Dismiss's under the messages. The password box is under the
+     line whose button asked; for a row's or the footer's button, under line 3.
+  5. **Messages for design**, one line, only while some wait: "messages for design
+     N" (10.5px, `dim`), one chip per kind of waiting message with its count
+     (`blocked 2`), **Send** (`accent`), **Dismiss** and the switch
+     `auto_messages: on|off`. A click on a chip shows that kind's texts under the
+     line, each with its time, on `raised` (scrolling past 160px); another click
+     hides them. With an `aq` whose status has no `messages`, none of this shows.
+- **Notices**, under the header, in one box with a 1px border of the most urgent
+  one's colour, the most urgent first: an `aq` of another version, a jammed queue,
+  a failed merge test, slots that are not set up (each slot, why, and the command
+  to run; on an `ansi3` tint), then the other merge tests (branch, commit, state; a
+  green dot while it runs). A failed merge test is on an `ansi1` tint with the file
+  of its output. One notice shows as it is. More than one fold into one line, "3
+  notices: …", which a click opens and closes; the panel keeps that choice while it
+  runs. Open, the box scrolls past 240px.
 - **Tabs**, 20px, 11.5px, the picked one on `raised`: the project you're in
   (by name), then **All**.
 - **Session line**, under the tabs, 11px `dim`, only in a space on another computer
