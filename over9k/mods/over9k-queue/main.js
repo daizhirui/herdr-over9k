@@ -41,22 +41,25 @@
 // status has no `reason`).
 // The panel's top, from the top (queue_panel.zh 2.3 item 1):
 // 1. "Queue", the project you're in, its id prefix (`id_prefix`, when it has one), whether its daemon
-//    runs and whether it was stopped (`stopped`), its last tick (red when it failed), the
-//    counts of the groups, the tokens used and the lowest free space.
-// 2. Its switches, in the order of the work: auto_ready, auto_impl, auto_decide, auto_merge and
+//    runs and whether it was stopped (`stopped`), its last tick (red when it failed).
+// 2. The counts of the groups, the tokens used and the lowest free space.
+// 3. Its switches, in the order of the work: auto_ready, auto_impl, auto_decide, auto_merge and
 //    merge_test (turning auto_impl or auto_decide on takes a second click; off takes one), each an
 //    `aq queue set`. A switch is green when on and muted when off. merge_test is greyed out while the
 //    config has no test command; auto_ready and merge_test are hidden with an aq that has no such field.
-// 3. auto_impl's details, always: the max-hours box, so the limit can be set before auto_impl is on;
+// 4. auto_impl's details, always: the max-hours box, so the limit can be set before auto_impl is on;
 //    while it is on also since when and, with a limit, when it ends (`auto_impl_since` plus the limit);
 //    why it stopped itself.
-// 4. The confirms, the password box and a command's error output, each under the line it belongs to.
-//    Then the queue's goal, when it has one: its text, its state (with why it is paused), how often
-//    design is reminded and when it last was.
-// 5. Messages for design (decision 213), one line, only while some wait: the count of each kind
-//    (`messages.waiting` of `aq status --json`; a click on a kind shows its texts), then Send
-//    (`aq inbox --send`), Dismiss (`aq inbox --dismiss`) and the auto_messages switch
-//    (`aq queue set auto_messages on|off`), one click each.
+// 5. The auto_messages switch (`aq queue set auto_messages on|off`) and the inbox of design
+//    (decision 213), one line, always: how many messages wait (`messages.waiting` of
+//    `aq status --json`), the count of each kind (a click on a kind shows its texts under the line),
+//    then Send (`aq inbox --send`) and Dismiss (`aq inbox --dismiss`), greyed out while none wait.
+//    One click each.
+//    The confirms, the password box and a command's error output stand each under the line it belongs
+//    to. Then the queue's goal: its text, its state (with why it is paused), how often design is
+//    reminded and when it last was, or "not set". Its buttons, as on the web page: Set with none;
+//    Edit, Resume (while paused) and Cancel goal (a second click confirms) with one. Set and Edit open
+//    a form for the text and the interval in minutes (1 to 1440). They run `aq queue goal`.
 // 6. The notices, in one box, the most urgent first; more than one fold into one line that a click
 //    opens (kept while the panel runs). A panel of another version than aq (decision 196: `cli` of a
 //    shown project's `aq status --json` is not CLI, and the box says which side is out of date; no
@@ -80,7 +83,8 @@
 // `aq task accept <id>...` per project with every ticked task. After a refresh a task no longer in
 // To review is un-ticked.
 // User-only buttons (approve, reject, keep, drop, accept, revert, the auto_ready / auto_impl / auto_decide / auto_merge /
-// merge_test / max-hours / auto_messages switches, Send, Dismiss, Start) need an admin grant (decisions 66–72): with none that is still
+// merge_test / max-hours / auto_messages switches, Send, Dismiss, Start, and the goal's: saving Set or Edit, Resume and
+// Cancel goal) need an admin grant (decisions 66–72): with none that is still
 // valid, the panel first asks for the aq password in a box in the header (shown
 // as dots; closed after 60s with no input, and the command is not run). The password
 // goes to `aq admin --issue-token --password-file <file>` through a 0600 file in a
@@ -105,13 +109,15 @@
 // Task graph (decision 155): a List | Graph switch next to the tabs. Graph runs `aq report graph --json`
 // (with `--all` while the "All tasks" switch is on) per shown project and draws each row's
 // `col`, `lanes_in` and `lanes_out` as cells of thin divs (nodes, vertical lines, elbows where a
-// lane merges in or forks out); at the right of a row: its label (<set_id>-<task_id>), the
-// state in decision 149's colours, the title, `dep <id> (not shown)` for `hidden`, and a bracket
-// marked tsNNN beside each run of neighbouring rows of one task set. The daemon routes the
-// lines; the panel only draws what it is given.
+// lane merges in or forks out). A row is a node (decision 246): a card in no set, with its id, state,
+// title and links, or a task set, a box with its id, kind, state and links on the first line and one
+// line for each card. The links say what each line down is (`→ ts001: depends, 2 shared files`); a
+// target that is not drawn is marked `(not shown)`. States have decision 149's colours. The daemon
+// makes the nodes and routes the lines; the panel only draws what it is given.
 // Search (decision 217): a field above the graph. A text matches a task's id (t238, 238), its task
 // set (ts144) or a part of its title, without upper and lower case. The rows that match are
-// marked and the view moves to the first; Enter goes to the next, after the last to the first.
+// marked (a set when one of its cards matches, the card too) and the view moves to the first;
+// Enter goes to the next, after the last to the first.
 // No match: a line says so, and names the All tasks switch while it is off.
 
 import { View, div, svg } from "gpui-kit";
@@ -345,6 +351,12 @@ function messagesOf(data) {
   }
   return { count: waiting.length, kinds: [...kinds] };
 }
+// The `aq queue goal` command that sets the goal: `text`, reminding design every `minutes`. A text that starts with "-"
+// goes after "--", so that aq does not take it for an option.
+function goalArgs(text, minutes) {
+  return text.startsWith("-") ? ["queue", "goal", "--interval", String(minutes), "--", text]
+    : ["queue", "goal", text, "--interval", String(minutes)];
+}
 // The aq command of Send, Dismiss, or the auto_messages switch (`on`: whether it is on now).
 function messageArgs(action, on) {
   if (action === "send") return ["inbox", "--send"];
@@ -379,6 +391,7 @@ function reasonOf(task) {
 }
 // Decision 217: the keys ("folder|id") of the graph rows the search text matches, in the order the
 // graph shows them: by id (t238), number (238), task set (ts144), the row's label, or a part of the title.
+// A row is a task set with its cards or a card in no set (decision 246); a set matches when a card of it does.
 function searchMatches(folders, graphs, text) {
   const q = String(text ?? "").trim().toLowerCase();
   if (!q) return [];
@@ -386,7 +399,17 @@ function searchMatches(folders, graphs, text) {
   const hit = (g) => [low(g.id), low(g.set_id), low(g.label)].includes(q)
     || (/^\d+$/.test(q) && /^t\d+$/.test(low(g.id)) && Number(low(g.id).slice(1)) === Number(q))
     || low(g.title).includes(q);
-  return folders.flatMap((f) => (graphs[f]?.data?.rows ?? []).filter(hit).map((g) => `${f}|${g.id}`));
+  const found = (g) => hit(g) || (g.cards ?? []).some(hit);
+  return folders.flatMap((f) => (graphs[f]?.data?.rows ?? []).filter(found).map((g) => `${f}|${g.id}`));
+}
+// The cards of the graph's rows: those of the sets, and the rows that are a card.
+const graphCards = (rows) => rows.flatMap((g) => (g.cards ? g.cards.map((c) => ({ ...c, set_id: g.id, label: c.id })) : [g]));
+// What the lines down from a graph row are: "→ ts001: depends, 2 shared files", a target not drawn as "(not shown)".
+function linkTexts(g) {
+  const hidden = g.hidden ?? [], links = (g.links ?? []).filter((l) => l.label);
+  const rest = hidden.filter((x) => !links.some((l) => l.to === x));
+  const said = links.map((l) => `→ ${l.to}${hidden.includes(l.to) ? " (not shown)" : ""}: ${l.label}`);
+  return rest.length ? [...said, `dep ${rest.join(", ")} (not shown)`] : said;
 }
 // The match after `at`, the first again after the last; null without matches.
 const nextMatch = (matches, at) => (matches.length ? matches[(matches.indexOf(at) + 1) % matches.length] : null);
@@ -508,7 +531,7 @@ export default class Queue extends View {
     this.autoImplArmed = false; // the first click on auto_impl off -> on; the second switches
     this.autoDecideArmed = false; // the same for auto_decide
     this.headerMsg = null; // a header command's error output
-    this.headerAt = "switch"; // the header line it is under: "switch", "hours" or "messages"
+    this.headerAt = "switch"; // the header line it is under: "switch", "hours", "messages" or "goal"
     this.noticesOpen = false; // more than one notice: unfolded
     this.openKinds = new Set(); // `${folder}|${kind}`: the kinds of waiting message whose texts show
     this.grants = new Map(); // machine ("" for this one) -> { file, expires, folder, route }: this process's token file there (aq's grants are not per project)
@@ -526,6 +549,12 @@ export default class Queue extends View {
     // The event's cx is not valid after an await: run the whole password flow in a spawned one.
     this.password.on("submit", (_e, cx) => cx.spawn(async (cx) => this.submitPassword(cx)));
     this.password.on("change", () => { if (this.ask) this.ask.typed = Date.now(); });
+    this.goalForm = null; // the open form of the queue's goal: { folder }
+    this.goalArmed = false; // Cancel goal asks for a second click
+    this.goalText = InputState.new({ placeholder: "Goal" });
+    this.goalInterval = InputState.new({ placeholder: "30" });
+    this.goalText.on("submit", (_e, cx) => this.saveGoal(cx));
+    this.goalInterval.on("submit", (_e, cx) => this.saveGoal(cx));
     this.maxHoursInput = InputState.new({ placeholder: "off" });
     this.maxHoursInput.on("submit", (_e, cx) => this.submitMaxHours(cx));
     this.maxHoursSynced = ""; // the project's value the input last took
@@ -575,6 +604,8 @@ export default class Queue extends View {
     if (here === this.here) return;
     this.autoImplArmed = false;
     this.autoDecideArmed = false;
+    this.goalArmed = false;
+    this.goalForm = null;
     this.headerMsg = null;
     this.here = here;
     if (here) try { localStorage.setItem("queue.here", here); } catch {}
@@ -1056,6 +1087,7 @@ export default class Queue extends View {
   runOption(folder, args, cx, at = "switch") {
     this.autoImplArmed = false;
     this.autoDecideArmed = false;
+    this.goalArmed = false;
     this.headerMsg = null;
     const tokenFile = this.grantOf(folder).file;
     cx.spawn(async (cx) => {
@@ -1081,6 +1113,43 @@ export default class Queue extends View {
   // auto_ready, auto_merge and merge_test take one click either way.
   toggle(folder, key, on, cx) {
     this.setOption(folder, ["queue", "set", key, on ? "off" : "on"], cx);
+  }
+
+  // The goal's form, filled with `goal` (Edit) or empty with 30 minutes (Set).
+  openGoalForm(folder, goal, cx) {
+    this.goalForm = { folder };
+    this.goalArmed = false;
+    this.headerMsg = null;
+    this.goalText.set_value(goal?.goal ?? "");
+    this.goalInterval.set_value(String(goal?.interval_min ?? 30));
+    this.goalText.focus();
+    cx.timer.after(50, () => this.goalText.focus()); // the form is drawn after this frame
+    cx.notify();
+  }
+  closeGoalForm(cx) {
+    this.goalForm = null;
+    this.headerMsg = null;
+    cx.notify();
+  }
+  // Save of the goal's form: nothing without a text, and an interval out of range runs nothing.
+  saveGoal(cx) {
+    const folder = this.goalForm?.folder, text = this.goalText.value().trim(), minutes = this.goalInterval.value().trim();
+    if (!folder || !text) return;
+    if (!/^\d+$/.test(minutes) || Number(minutes) < 1 || Number(minutes) > 1440) {
+      this.headerMsg = "the interval must be a whole number of minutes from 1 to 1440";
+      this.headerAt = "goal";
+      return cx.notify();
+    }
+    this.goalForm = null;
+    this.headerMsg = null;
+    this.setOption(folder, goalArgs(text, Number(minutes)), cx, "goal");
+    cx.notify();
+  }
+  // Cancel goal: the first click only asks.
+  cancelGoal(folder, cx) {
+    if (!this.goalArmed) { this.goalArmed = true; this.headerMsg = null; return cx.notify(); }
+    this.goalArmed = false;
+    this.setOption(folder, ["queue", "goal", "--cancel"], cx, "goal");
   }
 
   // Enter in the max-hours box: a positive number sets the limit, empty clears it.
@@ -1190,7 +1259,9 @@ export default class Queue extends View {
     // Decision 149: the colours of the state diagram. [colour, style]: "fill" is a coloured
     // background with the theme's background as text; "border" is a coloured border and text;
     // no style is plain coloured text.
-    const statusColor = (s) => ({ draft: [t.muted], dropped: [t.muted], proposed: [t.ansi3], "proposed-drop": [t.ansi3], blocked: [t.ansi3], approved: [t.ansi4, "border"], running: [t.ansi4, "fill"], submitted: [t.ansi4, "fill"], reviewed: [t.ansi4, "fill"], rework: [t.ansi1, "border"], failed: [t.ansi1, "fill"], rejected: [t.ansi1, "fill"], verified: [t.ansi2, "border"], merged: [t.ansi2, "fill"], reverted: [t.ansi5] }[s] ?? [t.muted]);
+    const statusColor = (s) => ({ draft: [t.muted], dropped: [t.muted], proposed: [t.ansi3], "proposed-drop": [t.ansi3], blocked: [t.ansi3], approved: [t.ansi4, "border"], running: [t.ansi4, "fill"], submitted: [t.ansi4, "fill"], reviewed: [t.ansi4, "fill"], rework: [t.ansi1, "border"], failed: [t.ansi1, "fill"], rejected: [t.ansi1, "fill"], verified: [t.ansi2, "border"], merged: [t.ansi2, "fill"], reverted: [t.ansi5],
+      // the states of a task set that are no status of a task (the graph's set rows)
+      open: [t.ansi4, "border"], started: [t.ansi4, "fill"], ended: [t.ansi2, "border"] }[s] ?? [t.muted]);
 
     const badge = (text, color, style) => {
       const c = color ?? t.muted;
@@ -1442,7 +1513,9 @@ export default class Queue extends View {
     const ROW = 24, LINE = 2, MAX_CELL = 14, MIN_CELL = 8, LANES_WIDTH = 176; // the strip of lanes shrinks its cells to fit LANES_WIDTH
     const LANE_COLORS = [t.ansi4, t.ansi5, t.ansi2, t.ansi3, t.ansi6, t.ansi1];
     const laneColor = (c) => LANE_COLORS[c % LANE_COLORS.length];
-    const graphRow = (folder, g, cols, i, rows) => {
+    // A row of the graph (decision 246): a card in no set, or a task set as a box that lists its cards. The lines
+    // that go on below a set's first line go past its cards.
+    const graphRow = (folder, g, cols) => {
       const CELL = Math.max(MIN_CELL, Math.min(MAX_CELL, Math.floor(LANES_WIDTH / cols))), NODE = Math.min(9, CELL - 1);
       const n = g.col ?? 0, lin = g.lanes_in ?? [], lout = g.lanes_out ?? [];
       const merges = [], forks = [];
@@ -1471,29 +1544,53 @@ export default class Queue extends View {
         }
         cells.push(cell);
       }
-      // The task set's bracket: one per run of neighbouring rows of the same set, tsNNN on its middle row.
-      const same = (j) => j >= 0 && j < rows.length && g.set_id != null && rows[j].set_id === g.set_id;
-      const first = g.set_id != null && !same(i - 1), last = g.set_id != null && !same(i + 1);
-      let from = i, to = i;
-      while (same(from - 1)) from--;
-      while (same(to + 1)) to++;
-      const bracket = div().flex_none().w(7).h(ROW).when(g.set_id != null, (el) => el.border_r(1).border_color(t.muted)
-        .when(first, (el) => el.border_t(1)).when(last, (el) => el.border_b(1)));
-      const hidden = Array.isArray(g.hidden) ? g.hidden : [];
-      const picked = this.graphOpen[folder] === g.id;
+      // The lines that go past a set's cards.
+      const past = () => h_flex().flex_none().h(ROW).children(Array.from({ length: cols }, (_, c) => {
+        const cell = div().relative().flex_none().w(CELL).h(ROW);
+        return lout[c] == null ? cell : cell.child(div().absolute().left(x0).top(0).w(LINE).h(ROW).bg(laneColor(c)));
+      }));
       const found = matches.includes(`${folder}|${g.id}`), at = this.searchAt === `${folder}|${g.id}`;
-      return h_flex().id(`graph-${folder}|${g.id}`).h(ROW).w_full().flex_none().items_center().gap(6).rounded(6).cursor_pointer()
-        .when(picked, (el) => el.bg(t.raised)).when(found, (el) => el.bg(t.accent + (at ? "40" : "1f")))
-        .hover((s) => s.bg(t.hover))
-        .on_click((_e, cx) => { this.graphOpen = { ...this.graphOpen, [folder]: picked ? null : g.id }; this.revertPlan = null; cx.notify(); })
-        .child(h_flex().flex_none().h(ROW).children(cells))
-        .child(div().flex_none().text_size(11.5).text_color(t.dim).child(g.label ?? g.id))
+      const select = (id, cx) => { this.graphOpen = { ...this.graphOpen, [folder]: this.graphOpen[folder] === id ? null : id }; this.revertPlan = null; cx.notify(); };
+      const marked = (el, on) => el.when(on, (x) => x.bg(t.accent + (at ? "40" : "1f")));
+      const links = linkTexts(g);
+      const said = (el) => el.when(links.length > 0, (x) => x.child(div().id(`graph-links-${folder}|${g.id}`).flex_none().max_w(280).truncate()
+        .text_size(10.5).text_color(t.dim).tooltip(links.join("\n")).child(links.join("; "))));
+      const title = (id, text) => div().id(`graph-title-${folder}|${id}`).flex_1().min_w(0).truncate().text_size(12.5).tooltip(text).child(text);
+      const archived = (card) => (el) => el.when(archivedRow(card, this.projects[folder]?.data?.tasks ?? [], this.graphs[folder]?.all), (x) => x.child(badge("archived")));
+      if (!g.cards) {
+        const picked = this.graphOpen[folder] === g.id;
+        return said(archived(g)(marked(h_flex().id(`graph-${folder}|${g.id}`).h(ROW).w_full().flex_none().items_center().gap(6).rounded(6).cursor_pointer()
+          .when(picked, (el) => el.bg(t.raised)), found)
+          .hover((s) => s.bg(t.hover))
+          .on_click((_e, cx) => select(g.id, cx))
+          .child(h_flex().flex_none().h(ROW).children(cells))
+          .child(div().flex_none().text_size(11.5).text_color(t.dim).child(g.label ?? g.id))
+          .child(badge(g.status ?? "?", ...statusColor(g.status))))
+          .child(title(g.id, g.title || g.id)));
+      }
+      // The set's box: its sides are drawn line by line, beside the lanes.
+      const box = (el) => el.flex_1().min_w(0).h(ROW).items_center().gap(6).px(6).border_l(1).border_r(1).border_color(t.muted);
+      const head = said(marked(box(h_flex()).border_t(1), found)
+        .child(div().flex_none().text_size(11.5).child(g.label ?? g.id))
+        .child(div().flex_none().text_size(10.5).text_color(t.dim).child(g.kind ?? ""))
         .child(badge(g.status ?? "?", ...statusColor(g.status)))
-        .when(archivedRow(g, this.projects[folder]?.data?.tasks ?? [], this.graphs[folder]?.all), (el) => el.child(badge("archived")))
-        .child(div().id(`graph-title-${folder}|${g.id}`).flex_1().min_w(0).truncate().text_size(12.5).tooltip(g.title ?? g.id).child(g.title || g.id))
-        .when(hidden.length > 0, (el) => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child(`dep ${hidden.join(", ")} (not shown)`)))
-        .child(bracket)
-        .child(div().flex_none().w(44).text_size(10.5).text_color(t.dim).child(g.set_id != null && i === from + Math.floor((to - from) / 2) ? g.set_id : ""));
+        .child(div().flex_1()));
+      const lines = g.cards.map((c, k) => {
+        const cardFound = searchMatches([folder], { [folder]: { data: { rows: [c] } } }, query).length > 0;
+        const line = archived(c)(box(h_flex()).id(`graph-card-${folder}|${c.id}`).cursor_pointer()
+          .when(this.graphOpen[folder] === c.id, (el) => el.bg(t.raised))
+          .when(k === g.cards.length - 1, (el) => el.border_b(1))
+          .when(cardFound, (el) => el.bg(t.accent + "1f"))
+          .hover((s) => s.bg(t.hover))
+          .on_click((_e, cx) => select(c.id, cx))
+          .child(div().flex_none().text_size(11.5).text_color(t.dim).child(c.id))
+          .child(badge(c.status ?? "?", ...statusColor(c.status))))
+          .child(title(c.id, c.title || c.id));
+        return h_flex().w_full().flex_none().gap(6).child(past()).child(line);
+      });
+      return v_flex().id(`graph-${folder}|${g.id}`).w_full().flex_none().pb(4)
+        .child(h_flex().w_full().flex_none().gap(6).child(h_flex().flex_none().h(ROW).children(cells)).child(head))
+        .children(lines);
     };
     // The graph's children of the scroll area. Each row is one of them (scroll_to_item reaches
     // only direct children); `at` gets each row's index, by "folder|id".
@@ -1508,7 +1605,7 @@ export default class Queue extends View {
         else if (!rows2.length) blocks.push(div().px(8).py(6).text_size(12).text_color(t.dim).child("No tasks"));
         else {
           // The selected task's detail sits above the graph (decision 169): the list's opened-row content.
-          const sel = this.graphOpen[f], g = sel == null ? null : rows2.find((x) => x.id === sel);
+          const sel = this.graphOpen[f], g = sel == null ? null : graphCards(rows2).find((x) => x.id === sel);
           if (g) {
             const tasks = this.projects[f]?.data?.tasks ?? [], key = `${f}|${g.id}`;
             const task = tasks.find((x) => x.id === g.id) ?? { ...g, archived: archivedRow(g, tasks, gr.all) };
@@ -1527,9 +1624,10 @@ export default class Queue extends View {
                 .line_height("16px").text_color(t.ansi1).whitespace_normal().child(err))));
           }
           blocks.push(div().h(4).flex_none());
-          rows2.forEach((x, i) => {
-            at.set(`${f}|${x.id}`, blocks.length);
-            blocks.push(div().px(8).flex_none().child(graphRow(f, x, cols, i, rows2)));
+          rows2.forEach((x) => {
+            // a set's block is also where each of its cards is
+            for (const id of [x.id, ...(x.cards ?? []).map((c) => c.id)]) at.set(`${f}|${id}`, blocks.length);
+            blocks.push(div().px(8).flex_none().child(graphRow(f, x, cols)));
           });
         }
       }
@@ -1717,21 +1815,49 @@ export default class Queue extends View {
         .when(open, (el) => el.child(v_flex().id("notices-body").flex_none().max_h(240).overflow_y_scroll().gap(3).children(notices.map((n) => n.body))));
     };
 
-    // Decision 213: the waiting messages for design, a line of the header while there are any.
+    // The queue's goal with its buttons, as on the web page (decision 243); `line` is `goalLine` of it, null with none.
+    const goalBlock = (folder, goal, line) => {
+      const editing = this.goalForm?.folder === folder;
+      const box = (input) => input.h(22).px(6).rounded(5).bg(t.raised).text_size(11.5).text_color(t.foreground);
+      return v_flex().id("header-goal").px(14).pb(8).gap(3)
+        .child(div().text_size(11.5).line_height("16px").whitespace_normal().child(line ? `goal: ${line.text}` : "goal: not set"))
+        .when(Boolean(line), (el) => el.child(h_flex().flex_wrap().gap(6).items_center().text_size(10.5).text_color(t.dim)
+          .child(badge(line.state, goal.state === "active" ? t.ansi2 : t.ansi3))
+          .child(div().child(line.every))))
+        .when(!editing, (el) => el.child(h_flex().id("goal-buttons").flex_wrap().gap(6).items_center()
+          .when(!line, (x) => x.child(button("goal-set", "Set", (cx) => this.openGoalForm(folder, null, cx))))
+          .when(Boolean(line), (x) => x
+            .child(button("goal-edit", "Edit", (cx) => this.openGoalForm(folder, goal, cx)))
+            .when(goal?.state === "paused", (y) => y.child(button("goal-resume", "Resume", (cx) => this.setOption(folder, ["queue", "goal", "--resume"], cx, "goal"))))
+            .child(button("goal-cancel", this.goalArmed ? "Click again to cancel the goal" : "Cancel goal", (cx) => this.cancelGoal(folder, cx), this.goalArmed ? t.ansi3 : undefined)))))
+        .when(editing, (el) => el.child(v_flex().id("goal-form").gap(4)
+          .child(box(Input.new(this.goalText).w_full()))
+          .child(h_flex().flex_wrap().gap(6).items_center().text_size(10.5).text_color(t.dim)
+            .child(div().child("Remind every"))
+            .child(box(Input.new(this.goalInterval).w(56)))
+            .child(div().child("min"))
+            .child(button("goal-save", "Save", (cx) => this.saveGoal(cx), t.accent))
+            .child(button("goal-form-cancel", "Cancel", (cx) => this.closeGoalForm(cx))))));
+    };
+    // Decision 213: the auto_messages switch and the messages for design that wait, a line of the header.
     const messagesBlock = (folder, msgs, on) => {
       const isOpen = (kind) => this.openKinds.has(`${folder}|${kind}`);
-      const act = (action, label, color) => button(`messages-${action}`, label, (cx) => this.setOption(folder, messageArgs(action), cx, "messages"), color);
+      // with no message there is nothing to send or dismiss: the button is greyed out and does nothing
+      const act = (action, label, color) => (msgs.count > 0
+        ? button(`messages-${action}`, label, (cx) => this.setOption(folder, messageArgs(action), cx, "messages"), color)
+        : div().id(`messages-${action}`).h(22).px(8).flex_none().flex().items_center().rounded(5).border_1()
+          .border_color(t.border).text_size(11.5).text_color(t.dim).child(label));
       const opened = msgs.kinds.filter(([kind]) => isOpen(kind));
       return v_flex().px(14).pb(8).gap(6)
         .child(h_flex().id("messages-line").flex_wrap().gap(4).items_center().text_size(11.5)
+          .child(toggle("auto-messages-toggle", "auto_messages", on, (cx) => this.setOption(folder, messageArgs("auto", on), cx, "messages")))
           .child(div().pr(2).text_size(10.5).text_color(t.dim).child(`messages for design ${msgs.count}`))
           .children(msgs.kinds.map(([kind, list]) => tab(`messages-kind-${kind}`, `${kind} ${list.length}`, isOpen(kind), () => {
             const key = `${folder}|${kind}`;
             if (!this.openKinds.delete(key)) this.openKinds.add(key);
           })))
           .child(act("send", "Send", t.accent))
-          .child(act("dismiss", "Dismiss"))
-          .child(toggle("auto-messages-toggle", "auto_messages", on, (cx) => this.setOption(folder, messageArgs("auto", on), cx, "messages"))))
+          .child(act("dismiss", "Dismiss")))
         .when(opened.length > 0, (el) => el.child(v_flex().id("messages-texts").max_h(160).overflow_y_scrollbar().px(8).py(6).gap(6).rounded(6).bg(t.raised)
           .text_size(11.5).line_height("16px")
           .children(opened.flatMap(([kind, list]) => list.map((m, i) => v_flex().id(`messages-text-${kind}-${m?.id ?? i}`).gap(1)
@@ -1800,13 +1926,15 @@ export default class Queue extends View {
             .child(headP.running ? "daemon running" : "daemon not running")))
           .when(Boolean(headP?.stopped), (el) => el.child(div().id("header-stopped").flex_none().text_size(10.5).text_color(t.ansi1).child("stopped (aq queue stop)")))
           .when(Boolean(tick), (el) => el.child(div().flex_none().text_size(10.5).text_color(tick.ok === false ? t.ansi1 : t.dim)
-            .child(`tick ${fmtClock(tick.time)} ${tick.ok === false ? "failed" : "ok"}`)))
+            .child(`tick ${fmtClock(tick.time)} ${tick.ok === false ? "failed" : "ok"}`))))
+        // 2: what the queue holds and uses.
+        .child(h_flex().id("header-counts").flex_wrap().px(14).pb(8).gap(6).items_center()
           .children(counts.map((c) => badge(c)))
           .child(div().flex_1())
           .when(Boolean(totalU), (el) => el.child(div().id("usage-total").flex_none().text_size(10.5).text_color(t.dim)
             .tooltip(`${usageLine(totalU)} · thinking ${fmtTok(totalU.thinking)}`).child(`${fmtTok(totalU.output + totalU.input)} tok`)))
           .when(Boolean(worst), (el) => el.child(div().flex_none().text_size(10.5).text_color(levelColor(worst.level)).child(`${Math.round(worst.free_gib)} GiB`))))
-        // 2: the switches, in the order of the work: a card gets into a set, the set starts, it merges.
+        // 3: the switches, in the order of the work: a card gets into a set, the set starts, it merges.
         .when(Boolean(headP), (el) => el.child(h_flex().id("header-switches").flex_wrap().gap(6).px(14).pb(8).items_center()
           .when(headP.auto_ready !== undefined, (el) => el.child(toggle("auto-ready-toggle", "auto_ready", Boolean(headP.auto_ready),
             (cx) => this.toggle(this.here, "auto_ready", Boolean(headP.auto_ready), cx))))
@@ -1818,23 +1946,19 @@ export default class Queue extends View {
               .text_size(11.5).text_color(t.dim).child("merge_test: no test command in the config")
             : toggle("merge-test-toggle", "merge_test", Boolean(headP.merge_test), (cx) => this.toggle(this.here, "merge_test", Boolean(headP.merge_test), cx))))))
         .children(under("switch"))
-        // 3: auto_impl's details, also while it is off, so that the limit can be set first.
+        // 4: auto_impl's details, also while it is off, so that the limit can be set first.
         .when(Boolean(impl), (el) => el.child(h_flex().id("header-auto-impl").flex_wrap().gap(4).px(14).pb(8).items_center().text_size(10.5).text_color(t.dim)
           .child(div().child(impl.on ? `auto_impl on${impl.since ? ` since ${impl.since}` : ""} · total time` : "auto_impl total time"))
           .child(Input.new(this.maxHoursInput).w(48).h(22).px(6).rounded(5).bg(t.raised).text_size(11.5).text_color(t.foreground))
           .child(div().child(impl.ends ? `hours · ends ${impl.ends}` : "hours"))
           .when(impl.stopped != null, (el) => el.child(div().id("auto-impl-stopped").w_full().text_color(t.ansi3).whitespace_normal().child(`⚠ stopped: ${impl.stopped}`)))))
-        // 4: what belongs under the lines above (the switches' is under them).
         .children(under("hours"))
+        // 5: the auto_messages switch and the messages for design.
+        .when(Boolean(msgs), (el) => el.child(messagesBlock(this.here, msgs, Boolean(headP.auto_messages))))
+        .children(under("messages"))
         .children(under(null))
-        .when(Boolean(goal), (el) => el.child(v_flex().id("header-goal").px(14).pb(8).gap(3)
-          .child(div().text_size(11.5).line_height("16px").whitespace_normal().child(`goal: ${goal.text}`))
-          .child(h_flex().flex_wrap().gap(6).items_center().text_size(10.5).text_color(t.dim)
-            .child(badge(goal.state, headP.goal.state === "active" ? t.ansi2 : t.ansi3))
-            .child(div().child(goal.every)))))
-        // 5: the messages for design.
-        .when(Boolean(msgs) && msgs.count > 0, (el) => el.child(messagesBlock(this.here, msgs, Boolean(headP.auto_messages))))
-        .children(under("messages")))
+        .when(Boolean(headP), (el) => el.child(goalBlock(this.here, headP.goal, goal)))
+        .children(under("goal")))
       // 6: the notices.
       .when(notices.length > 0, (el) => el.child(noticesBox()))
       .child(h_flex().flex_wrap().min_h(30).gap(2).px(8).pt(5).items_center().text_size(11.5)

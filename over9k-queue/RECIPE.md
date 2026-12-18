@@ -11,39 +11,42 @@ The panel docks on the right, 368px wide, on `background` with a 1px `border` an
 a 10px radius. Colours are theme names.
 
 - **Header**, with a 1px `border` below. From the top:
-  1. "Queue" in semibold, the project you're in (`muted`), "daemon running" or
-     "daemon not running" (`ansi1`), the last tick ("tick 20:18 ok", or "failed" in
-     `ansi1`), then outlined badges (10px, `muted`) counting the tasks that need
-     you, are in progress, or are drafts. On the right: the tokens used, and the
-     lowest free space over every machine and volume (`ansi2` ok, `ansi3` warn,
-     `ansi1` critical). It wraps when the panel is too narrow. A time of today is
-     HH:MM, of another day MM-DD HH:MM.
-  2. **The switches only**, for the project you're in: `auto_ready`, `auto_impl`,
+  1. "Queue" in semibold, the project you're in (`muted`), "prefix X-" when the queue
+     has an id prefix, "daemon running" or "daemon not running" (`ansi1`), "stopped
+     (aq queue stop)" in `ansi1` while the status says it was stopped, and the last tick
+     ("tick 20:18 ok", or "failed" in `ansi1`). It wraps when the panel is too narrow. A
+     time of today is HH:MM, of another day MM-DD HH:MM.
+  2. Outlined badges (10px, `muted`) counting the tasks that need you, are in progress,
+     or are drafts. On the right: the tokens used, and the lowest free space over every
+     machine and volume (`ansi2` ok, `ansi3` warn, `ansi1` critical).
+  3. **The switches only**, for the project you're in: `auto_ready`, `auto_impl`,
      `auto_decide`, `auto_merge` and `merge_test`, in the order of the work. Each
      says `on` (`ansi2` text and border) or `off` (`muted`), as `auto_messages`
      below does too. `merge_test` is greyed out ("no test command in the config")
      while the config has no `merge_test_command`.
-  3. **`auto_impl`'s details**, always, in 10.5px `dim`, so the limit can be set
+  4. **`auto_impl`'s details**, always, in 10.5px `dim`, so the limit can be set
      before `auto_impl` is on. Off: "auto_impl total time [ ] hours", with the box
      for that limit. On: "auto_impl on since 18:00 · total time [3] hours · ends
      21:00"; with an empty box there is no limit and no "ends". The end is
      `auto_impl_since` plus `auto_impl_max_hours`, so a new value moves it at once.
      Why `auto_impl` stopped itself is a line under it in `ansi3`.
-  4. **Confirms and errors** stand under the line they belong to: the second-click
-     confirms and a switch's error under the switches, the hours box's under its
-     line, Send's and Dismiss's under the messages. The password box is under the
-     line whose button asked; for a row's or the footer's button, under line 3.
-     The queue's **goal**, when it has one, stands under line 3 and its confirms:
-     its text, its state as a badge (`ansi2` active, else `ansi3`; with why it is
-     paused) and "every 30 min · last reminded 18:00" (or "never"). Line 1 also has
-     "prefix X-" after the project's name when the queue has an id prefix, and
-     "stopped (aq queue stop)" in `ansi1` while the status says it was stopped.
-  5. **Messages for design**, one line, only while some wait: "messages for design
-     N" (10.5px, `dim`), one chip per kind of waiting message with its count
-     (`blocked 2`), **Send** (`accent`), **Dismiss** and the switch
-     `auto_messages: on|off`. A click on a chip shows that kind's texts under the
+  5. **The `auto_messages` switch and the messages for design**, one line, always: the
+     switch `auto_messages: on|off`, "messages for design N" (10.5px, `dim`), one chip
+     per kind of waiting message with its count (`blocked 2`), **Send** (`accent`) and
+     **Dismiss**. With none waiting, N is 0, there are no chips, and Send and Dismiss are
+     greyed out and do nothing. A click on a chip shows that kind's texts under the
      line, each with its time, on `raised` (scrolling past 160px); another click
-     hides them. With an `aq` whose status has no `messages`, none of this shows.
+     hides them. With an `aq` whose status has no `messages`, this line does not show.
+  - **Confirms and errors** stand under the line they belong to: the second-click
+    confirms and a switch's error under the switches, the hours box's under its
+    line, Send's and Dismiss's under the messages. The password box is under the
+    line whose button asked; for a row's or the footer's button, under line 5.
+    The queue's **goal** stands under these: its text, its state as a badge (`ansi2`
+    active, else `ansi3`; with why it is paused) and "every 30 min · last reminded
+    18:00" (or "never"), or "goal: not set". Its buttons are the web page's: **Set**
+    with no goal; with one, **Edit**, **Resume** (only while paused) and **Cancel
+    goal**, which takes a second click. Set and Edit open a small form: the goal
+    text, "Remind every [30] min", **Save** and **Cancel**.
 - **Notices**, under the header, in one box with a 1px border of the most urgent
   one's colour, the most urgent first: an `aq` of another version, a jammed queue,
   a failed merge test, slots that are not set up (each slot, why, and the command
@@ -92,6 +95,12 @@ a 10px radius. Colours are theme names.
   failure, a rejection, ...), and the buttons its state allows. A failed command's error output shows under the row on an `ansi1` tint.
   A blocked task shows its reason under its row, opened or not. The task opened in
   the Graph shows the same.
+- **The Graph** draws task sets and the cards in no set. A card in no set is one row:
+  the lanes, its id, state, title and links. A task set is a box: its id, kind, state
+  and links on the first line, then one line per card with id, state and title; a
+  click on a card line opens it above the Graph. The links say what each line down
+  is, such as "→ ts001: depends, 2 shared files"; a target that is not drawn is
+  marked "(not shown)".
 - **Search**, above the Graph: a 22px field on `raised`, with `2/5` (the match the
   view is at, of how many) at its right. The rows that match are tinted `accent`,
   the one the view is at more strongly. With no match a line says so, and while
@@ -148,7 +157,8 @@ a 10px radius. Colours are theme names.
 - **Why a task is in its state** is `reason` of the task in `aq status --json`; with an
   `aq` whose status has no `reason`, a blocked task shows its `blocked_reason`.
 - **Search** looks in the graph that is shown: a text matches a task's id (`t238`, `238`),
-  its task set (`ts144`) or a part of its title, without upper and lower case. Typing moves
+  its task set (`ts144`) or a part of its title, without upper and lower case; a card
+  inside a set marks the set, and its own line. Typing moves
   the view to the first match, Enter to the next and after the last to the first again; an
   empty field takes the marks away. A refresh keeps the text.
 - **Cards per day** comes from `aq report stats --json --since 7d`, read when the block
@@ -176,6 +186,11 @@ a 10px radius. Colours are theme names.
     the switch (`aq queue set auto_messages on|off`), one click each. They are yours
     alone, so they ask for the aq password as the other such buttons do; a command
     that fails shows its error under the header.
+  - The goal: Set or Edit saves with `aq queue goal "<text>" --interval <minutes>`
+    (1 to 1440; another value runs nothing and says so), Resume (`aq queue goal
+    --resume`, while it is paused) and Cancel goal (`aq queue goal --cancel`, on a
+    second click). They are yours alone, so they ask for the aq password too; a
+    command that fails shows its error under the goal.
   - Footer: Start (`aq queue ensure`), Start disk_watch (`disk_watch ensure`).
 - **Files** open in Over9k's Preview in the shown space, else the system's viewer.
 - **Go to agent** selects the agent's space and tab, then its pane.
