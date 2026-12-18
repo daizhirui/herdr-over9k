@@ -56,8 +56,10 @@
 //    then Send (`aq inbox --send`) and Dismiss (`aq inbox --dismiss`), greyed out while none wait.
 //    One click each.
 //    The confirms, the password box and a command's error output stand each under the line it belongs
-//    to. Then the queue's goal, when it has one: its text, its state (with why it is paused), how
-//    often design is reminded and when it last was.
+//    to. Then the queue's goal: its text, its state (with why it is paused), how often design is
+//    reminded and when it last was, or "not set". Its buttons, as on the web page: Set with none;
+//    Edit, Resume (while paused) and Cancel goal (a second click confirms) with one. Set and Edit open
+//    a form for the text and the interval in minutes (1 to 1440). They run `aq queue goal`.
 // 6. The notices, in one box, the most urgent first; more than one fold into one line that a click
 //    opens (kept while the panel runs). A panel of another version than aq (decision 196: `cli` of a
 //    shown project's `aq status --json` is not CLI, and the box says which side is out of date; no
@@ -81,7 +83,8 @@
 // `aq task accept <id>...` per project with every ticked task. After a refresh a task no longer in
 // To review is un-ticked.
 // User-only buttons (approve, reject, keep, drop, accept, revert, the auto_ready / auto_impl / auto_decide / auto_merge /
-// merge_test / max-hours / auto_messages switches, Send, Dismiss, Start) need an admin grant (decisions 66–72): with none that is still
+// merge_test / max-hours / auto_messages switches, Send, Dismiss, Start, and the goal's: saving Set or Edit, Resume and
+// Cancel goal) need an admin grant (decisions 66–72): with none that is still
 // valid, the panel first asks for the aq password in a box in the header (shown
 // as dots; closed after 60s with no input, and the command is not run). The password
 // goes to `aq admin --issue-token --password-file <file>` through a 0600 file in a
@@ -348,6 +351,12 @@ function messagesOf(data) {
   }
   return { count: waiting.length, kinds: [...kinds] };
 }
+// The `aq queue goal` command that sets the goal: `text`, reminding design every `minutes`. A text that starts with "-"
+// goes after "--", so that aq does not take it for an option.
+function goalArgs(text, minutes) {
+  return text.startsWith("-") ? ["queue", "goal", "--interval", String(minutes), "--", text]
+    : ["queue", "goal", text, "--interval", String(minutes)];
+}
 // The aq command of Send, Dismiss, or the auto_messages switch (`on`: whether it is on now).
 function messageArgs(action, on) {
   if (action === "send") return ["inbox", "--send"];
@@ -522,7 +531,7 @@ export default class Queue extends View {
     this.autoImplArmed = false; // the first click on auto_impl off -> on; the second switches
     this.autoDecideArmed = false; // the same for auto_decide
     this.headerMsg = null; // a header command's error output
-    this.headerAt = "switch"; // the header line it is under: "switch", "hours" or "messages"
+    this.headerAt = "switch"; // the header line it is under: "switch", "hours", "messages" or "goal"
     this.noticesOpen = false; // more than one notice: unfolded
     this.openKinds = new Set(); // `${folder}|${kind}`: the kinds of waiting message whose texts show
     this.grants = new Map(); // machine ("" for this one) -> { file, expires, folder, route }: this process's token file there (aq's grants are not per project)
@@ -540,6 +549,12 @@ export default class Queue extends View {
     // The event's cx is not valid after an await: run the whole password flow in a spawned one.
     this.password.on("submit", (_e, cx) => cx.spawn(async (cx) => this.submitPassword(cx)));
     this.password.on("change", () => { if (this.ask) this.ask.typed = Date.now(); });
+    this.goalForm = null; // the open form of the queue's goal: { folder }
+    this.goalArmed = false; // Cancel goal asks for a second click
+    this.goalText = InputState.new({ placeholder: "Goal" });
+    this.goalInterval = InputState.new({ placeholder: "30" });
+    this.goalText.on("submit", (_e, cx) => this.saveGoal(cx));
+    this.goalInterval.on("submit", (_e, cx) => this.saveGoal(cx));
     this.maxHoursInput = InputState.new({ placeholder: "off" });
     this.maxHoursInput.on("submit", (_e, cx) => this.submitMaxHours(cx));
     this.maxHoursSynced = ""; // the project's value the input last took
@@ -589,6 +604,8 @@ export default class Queue extends View {
     if (here === this.here) return;
     this.autoImplArmed = false;
     this.autoDecideArmed = false;
+    this.goalArmed = false;
+    this.goalForm = null;
     this.headerMsg = null;
     this.here = here;
     if (here) try { localStorage.setItem("queue.here", here); } catch {}
@@ -1070,6 +1087,7 @@ export default class Queue extends View {
   runOption(folder, args, cx, at = "switch") {
     this.autoImplArmed = false;
     this.autoDecideArmed = false;
+    this.goalArmed = false;
     this.headerMsg = null;
     const tokenFile = this.grantOf(folder).file;
     cx.spawn(async (cx) => {
@@ -1095,6 +1113,43 @@ export default class Queue extends View {
   // auto_ready, auto_merge and merge_test take one click either way.
   toggle(folder, key, on, cx) {
     this.setOption(folder, ["queue", "set", key, on ? "off" : "on"], cx);
+  }
+
+  // The goal's form, filled with `goal` (Edit) or empty with 30 minutes (Set).
+  openGoalForm(folder, goal, cx) {
+    this.goalForm = { folder };
+    this.goalArmed = false;
+    this.headerMsg = null;
+    this.goalText.set_value(goal?.goal ?? "");
+    this.goalInterval.set_value(String(goal?.interval_min ?? 30));
+    this.goalText.focus();
+    cx.timer.after(50, () => this.goalText.focus()); // the form is drawn after this frame
+    cx.notify();
+  }
+  closeGoalForm(cx) {
+    this.goalForm = null;
+    this.headerMsg = null;
+    cx.notify();
+  }
+  // Save of the goal's form: nothing without a text, and an interval out of range runs nothing.
+  saveGoal(cx) {
+    const folder = this.goalForm?.folder, text = this.goalText.value().trim(), minutes = this.goalInterval.value().trim();
+    if (!folder || !text) return;
+    if (!/^\d+$/.test(minutes) || Number(minutes) < 1 || Number(minutes) > 1440) {
+      this.headerMsg = "the interval must be a whole number of minutes from 1 to 1440";
+      this.headerAt = "goal";
+      return cx.notify();
+    }
+    this.goalForm = null;
+    this.headerMsg = null;
+    this.setOption(folder, goalArgs(text, Number(minutes)), cx, "goal");
+    cx.notify();
+  }
+  // Cancel goal: the first click only asks.
+  cancelGoal(folder, cx) {
+    if (!this.goalArmed) { this.goalArmed = true; this.headerMsg = null; return cx.notify(); }
+    this.goalArmed = false;
+    this.setOption(folder, ["queue", "goal", "--cancel"], cx, "goal");
   }
 
   // Enter in the max-hours box: a positive number sets the limit, empty clears it.
@@ -1760,6 +1815,30 @@ export default class Queue extends View {
         .when(open, (el) => el.child(v_flex().id("notices-body").flex_none().max_h(240).overflow_y_scroll().gap(3).children(notices.map((n) => n.body))));
     };
 
+    // The queue's goal with its buttons, as on the web page (decision 243); `line` is `goalLine` of it, null with none.
+    const goalBlock = (folder, goal, line) => {
+      const editing = this.goalForm?.folder === folder;
+      const box = (input) => input.h(22).px(6).rounded(5).bg(t.raised).text_size(11.5).text_color(t.foreground);
+      return v_flex().id("header-goal").px(14).pb(8).gap(3)
+        .child(div().text_size(11.5).line_height("16px").whitespace_normal().child(line ? `goal: ${line.text}` : "goal: not set"))
+        .when(Boolean(line), (el) => el.child(h_flex().flex_wrap().gap(6).items_center().text_size(10.5).text_color(t.dim)
+          .child(badge(line.state, goal.state === "active" ? t.ansi2 : t.ansi3))
+          .child(div().child(line.every))))
+        .when(!editing, (el) => el.child(h_flex().id("goal-buttons").flex_wrap().gap(6).items_center()
+          .when(!line, (x) => x.child(button("goal-set", "Set", (cx) => this.openGoalForm(folder, null, cx))))
+          .when(Boolean(line), (x) => x
+            .child(button("goal-edit", "Edit", (cx) => this.openGoalForm(folder, goal, cx)))
+            .when(goal?.state === "paused", (y) => y.child(button("goal-resume", "Resume", (cx) => this.setOption(folder, ["queue", "goal", "--resume"], cx, "goal"))))
+            .child(button("goal-cancel", this.goalArmed ? "Click again to cancel the goal" : "Cancel goal", (cx) => this.cancelGoal(folder, cx), this.goalArmed ? t.ansi3 : undefined)))))
+        .when(editing, (el) => el.child(v_flex().id("goal-form").gap(4)
+          .child(box(Input.new(this.goalText).w_full()))
+          .child(h_flex().flex_wrap().gap(6).items_center().text_size(10.5).text_color(t.dim)
+            .child(div().child("Remind every"))
+            .child(box(Input.new(this.goalInterval).w(56)))
+            .child(div().child("min"))
+            .child(button("goal-save", "Save", (cx) => this.saveGoal(cx), t.accent))
+            .child(button("goal-form-cancel", "Cancel", (cx) => this.closeGoalForm(cx))))));
+    };
     // Decision 213: the auto_messages switch and the messages for design that wait, a line of the header.
     const messagesBlock = (folder, msgs, on) => {
       const isOpen = (kind) => this.openKinds.has(`${folder}|${kind}`);
@@ -1878,11 +1957,8 @@ export default class Queue extends View {
         .when(Boolean(msgs), (el) => el.child(messagesBlock(this.here, msgs, Boolean(headP.auto_messages))))
         .children(under("messages"))
         .children(under(null))
-        .when(Boolean(goal), (el) => el.child(v_flex().id("header-goal").px(14).pb(8).gap(3)
-          .child(div().text_size(11.5).line_height("16px").whitespace_normal().child(`goal: ${goal.text}`))
-          .child(h_flex().flex_wrap().gap(6).items_center().text_size(10.5).text_color(t.dim)
-            .child(badge(goal.state, headP.goal.state === "active" ? t.ansi2 : t.ansi3))
-            .child(div().child(goal.every))))))
+        .when(Boolean(headP), (el) => el.child(goalBlock(this.here, headP.goal, goal)))
+        .children(under("goal")))
       // 6: the notices.
       .when(notices.length > 0, (el) => el.child(noticesBox()))
       .child(h_flex().flex_wrap().min_h(30).gap(2).px(8).pt(5).items_center().text_size(11.5)

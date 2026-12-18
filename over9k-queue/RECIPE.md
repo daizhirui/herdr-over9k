@@ -41,9 +41,12 @@ a 10px radius. Colours are theme names.
     confirms and a switch's error under the switches, the hours box's under its
     line, Send's and Dismiss's under the messages. The password box is under the
     line whose button asked; for a row's or the footer's button, under line 5.
-    The queue's **goal**, when it has one, stands under these:
-    its text, its state as a badge (`ansi2` active, else `ansi3`; with why it is
-    paused) and "every 30 min · last reminded 18:00" (or "never").
+    The queue's **goal** stands under these: its text, its state as a badge (`ansi2`
+    active, else `ansi3`; with why it is paused) and "every 30 min · last reminded
+    18:00" (or "never"), or "goal: not set". Its buttons are the web page's: **Set**
+    with no goal; with one, **Edit**, **Resume** (only while paused) and **Cancel
+    goal**, which takes a second click. Set and Edit open a small form: the goal
+    text, "Remind every [30] min", **Save** and **Cancel**.
 - **Notices**, under the header, in one box with a 1px border of the most urgent
   one's colour, the most urgent first: an `aq` of another version, a jammed queue,
   a failed merge test, slots that are not set up (each slot, why, and the command
@@ -183,6 +186,11 @@ a 10px radius. Colours are theme names.
     the switch (`aq queue set auto_messages on|off`), one click each. They are yours
     alone, so they ask for the aq password as the other such buttons do; a command
     that fails shows its error under the header.
+  - The goal: Set or Edit saves with `aq queue goal "<text>" --interval <minutes>`
+    (1 to 1440; another value runs nothing and says so), Resume (`aq queue goal
+    --resume`, while it is paused) and Cancel goal (`aq queue goal --cancel`, on a
+    second click). They are yours alone, so they ask for the aq password too; a
+    command that fails shows its error under the goal.
   - Footer: Start (`aq queue ensure`), Start disk_watch (`disk_watch ensure`).
 - **Files** open in Over9k's Preview in the shown space, else the system's viewer.
 - **Go to agent** selects the agent's space and tab, then its pane.
