@@ -64,7 +64,8 @@ a 10px radius. Colours are theme names.
   - **A task set** with more than one card: a head, then its cards below it, indented.
     The head, from the top: "ts164 · impl · mac · slot-1 · task/ts164 · 3 cards" (the
     id semibold; the slot's folder name, its full path in the tooltip) and where the
-    set is (a badge: running, waiting, code review, merge conflict, merge test failed, ...); **the
+    set is (a badge: running, waiting, code review, merge conflict, merge test failed, ...), with a "held" badge while
+    `aq task-set hold` holds it (who, when and why in its tooltip); **the
     stages** as a strip of steps in the order of the flow (grey not reached, `ansi4`
     running, `ansi2` passed, `ansi1` failed with why in the tooltip, faint and struck
     through skipped; "×n" when it ran more than once); **the sessions** (card

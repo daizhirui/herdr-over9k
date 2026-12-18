@@ -289,6 +289,9 @@ function fmtTime(time) {
   if (Number.isNaN(d.getTime())) return String(time);
   return `${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`;
 }
+// Who holds a task set, when and why, as `aq status` says it.
+const heldLine = (held) => [held.by && `by ${held.by}`, held.at && `at ${fmtTime(held.at)}`].filter(Boolean).join(" ")
+  + (held.reason ? `: ${held.reason}` : "");
 // A time of the header's lines: HH:MM today, else as fmtTime; "" for none.
 function fmtClock(time, now = new Date()) {
   const text = fmtTime(time), d = new Date(time);
@@ -1230,6 +1233,8 @@ export default class Queue extends View {
       return s.state === "skipped" ? grey.opacity(0.5).line_through() : grey;
     };
     // A set with stages: line 1 (with what `after` adds to it), the strip, the sessions and what it waits for.
+    // A held set's mark: who, when and why on hover.
+    const heldMark = (set, key) => div().id(`set-held-${key}`).flex_none().tooltip(heldLine(set.held)).child(badge("held", t.ansi3));
     const stagedSet = (set, key, after) => v_flex().gap(3)
       .child(h_flex().id(`set-line-${key}`).flex_wrap().gap(4).items_center().text_size(11).text_color(t.muted)
         .children(setParts(set).flatMap(([name, text], i) => {
@@ -1238,6 +1243,7 @@ export default class Queue extends View {
           return i ? [div().text_color(t.dim).child("·"), part] : [part];
         }))
         .child(badge(set.state, ...setColor(set.state)))
+        .when(Boolean(set.held), (el) => el.child(heldMark(set, key)))
         .children(after))
       .child(h_flex().id(`set-stages-${key}`).flex_wrap().gap(3).items_center().children(set.stages.map((s) => step(key, s))))
       .when(set.agents?.length > 0, (el) => el.child(h_flex().flex_wrap().gap(2).children(set.agents.map((a) =>
@@ -1412,6 +1418,7 @@ export default class Queue extends View {
         .child(h_flex().gap(7).items_center().text_size(11)
           .child(div().flex_none().font_semibold().text_color(t.foreground).child(set.id))
           .child(badge(set.state, ...setColor(set.state)))
+          .when(Boolean(set.held), (el) => el.child(heldMark(set, key)))
           .when(Boolean(set.machine), (el) => el.child(badge(set.machine)))
           .child(div().flex_1().min_w(0).text_color(t.dim).child(`${set.cards.length} cards`))
           .when(this.mode === "all", (el) => el.child(project())))
