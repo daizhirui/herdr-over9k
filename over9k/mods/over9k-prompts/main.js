@@ -49,12 +49,29 @@ function took(a, b) {
 // "840", "12.3k", "1.2M".
 const count = (n) => (n < 1000 ? String(n) : n < 1e6 ? `${(n / 1000).toFixed(n < 1e4 ? 1 : 0)}k` : `${(n / 1e6).toFixed(1)}M`);
 const hhmm = (iso) => { const d = new Date(iso); return isNaN(d) ? "" : `${d.getHours()}:${pad(d.getMinutes())}`; };
-// The start of the reply to a prompt.
-function summary(p) {
+// A row shows the start of a text only, so only its start is read: a long reply must not slow a render down
+// (Herdr interrupts one that takes too long).
+const HEAD = 2000;
+const head = (s) => (s ?? "").slice(0, HEAD);
+// The start of a reply.
+function summary(reply) {
   // Its first sentence (two when the first is a word or two, like "Done.").
-  const parts = plain(p.reply).split(/(?<=[.!?])\s/);
+  const parts = plain(head(reply)).split(/(?<=[.!?])\s/);
   const first = (parts[0]?.length < 25 && parts[1] ? `${parts[0]} ${parts[1]}` : parts[0]) ?? "";
   return first.length > 140 ? `${first.slice(0, 139)}…` : first;
+}
+// What the rows show of each prompt's texts, made once when it is read, so that render only reads it: its own line
+// (title), the messages sent meanwhile (more) and the start of the reply (summary). `before` is the last read, whose
+// work is kept for a text that did not change.
+function prepare(prompts, before) {
+  const old = new Map(before.map((p) => [p.at, p]));
+  for (const p of prompts) {
+    const was = old.get(p.at), also = (p.also ?? []).map((m) => head(m.text));
+    p.title = was && head(was.text) === head(p.text) ? was.title : plain(head(p.text));
+    p.more = was && (was.also?.length ?? 0) === also.length ? was.more : also.map(plain).join(" · ");
+    p.summary = was && head(was.reply) === head(p.reply) ? was.summary : summary(p.reply);
+  }
+  return prompts;
 }
 
 export default class Prompts extends View {
@@ -105,7 +122,7 @@ export default class Prompts extends View {
         try { got = JSON.parse(r?.stdout ?? ""); } catch {}
         const list = got?.prompts;
         if (!Array.isArray(list)) return;
-        this.prompts = list.reverse();
+        this.prompts = prepare(list.reverse(), this.prompts);
         this.context = got.context ?? 0;
         this.transcript = got.path ?? path;
         this.size = got.size ?? null;
@@ -166,10 +183,10 @@ export default class Prompts extends View {
           .child(h_flex().gap(6).text_size(10.5).text_color(t.dim)
             .child(div().child(`#${list.length - i}`)).child(div().child(when(p.at))).child(div().flex_1()))
           .child(div().text_size(12.5).line_height("17px").text_color(t.foreground)
-            .when(!on, (el) => el.truncate().child(plain(p.text))).when(on, (el) => el.whitespace_normal().child(p.text)))
+            .when(!on, (el) => el.truncate().child(p.title)).when(on, (el) => el.whitespace_normal().child(p.text)))
           // Messages you sent while it worked on this one.
           .when(p.also?.length > 0 && !on, (el) => el.child(div().text_size(11).text_color(t.dim).truncate()
-            .child(`+ ${p.also.length} more message${p.also.length > 1 ? "s" : ""}: ${p.also.map((m) => plain(m.text)).join(" · ")}`)))
+            .child(`+ ${p.also.length} more message${p.also.length > 1 ? "s" : ""}: ${p.more}`)))
           .when(p.also?.length > 0 && on, (el) => el.child(v_flex().gap(3).pl(8).border_l(2).border_color(t.border)
             .children(p.also.map((m) => h_flex().gap(6).items_start().text_size(12).line_height("16px")
               .child(div().flex_none().text_size(10.5).text_color(t.dim).pt(1).child(hhmm(m.at)))
@@ -177,7 +194,7 @@ export default class Prompts extends View {
           .when(facts.length > 0, (el) => el.child(div().text_size(11).text_color(t.dim).truncate()
             .when(live, (el) => el.child(h_flex().gap(0).child(div().text_color(t.working).child(facts[0])).child(div().child(` · ${facts.slice(1).join(" · ")}`))))
             .when(!live, (el) => el.child(facts.join(" · ")))))
-          .when(!on && Boolean(p.reply), (el) => el.child(div().text_size(11.5).line_height("16px").text_color(t.muted).truncate().child(summary(p))))
+          .when(!on && Boolean(p.reply), (el) => el.child(div().text_size(11.5).line_height("16px").text_color(t.muted).truncate().child(p.summary)))
           // Read in full: the reply as Markdown, then what it changed.
           .when(on, (el) => el.child(v_flex().mt(4).pt(6).gap(6).border_t_1().border_color(t.border)
             .child(p.reply ? TextView.markdown(`reply-${list.length - i}`, p.reply).selectable(true).text_size(12.5) : div().text_size(12).text_color(t.dim).child(live ? "Working…" : "(no reply text)"))

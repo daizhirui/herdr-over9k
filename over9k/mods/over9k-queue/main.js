@@ -192,6 +192,12 @@ const diskWatch = (folder, machine, args, opts = {}) => (machine
 
 const parse = (text) => { try { return JSON.parse(text); } catch { return null; } };
 const errText = (r, fallback) => ((r?.stderr ?? "").trim() || (r?.stdout ?? "").trim() || fallback);
+// What `aq queue running` said: true or false; undefined for an answer that says neither (a failed or timed-out check,
+// an `aq` without the command).
+const runningOf = (r) => {
+  const said = (r?.stdout ?? "").trim();
+  return r?.code === 0 && said === "running" ? true : r?.code === 1 && said === "not running" ? false : undefined;
+};
 
 // Where each state shows. A verified impl task waits for Keep only when the
 // project doesn't merge on its own (auto_merge off); exp tasks end at verified,
@@ -204,6 +210,8 @@ const GROUPS = [
 // isn't over yet): then design has written it and the task stays where it was.
 const isOver = (task) => task.status === "merged" || task.status === "dropped" || task.status === "reverted";
 const endedAt = (task) => Date.parse(task.ended_at ?? "") || 0;
+// What merge_conflict stands for, as `aq status` says it: a merge test that failed has no conflict files.
+const mergeFailureText = (task) => (task.merge_failure === "tests" ? "merge test failed" : "merge conflict");
 // Decision 156: the Done group lists the newest first: ids compared by their number (t9 < t10), not as text.
 const idNum = (task) => Number(String(task.id ?? "").replace(/\D+/g, "")) || 0;
 function groupOf(task, project, tasks = []) {
@@ -281,6 +289,9 @@ function fmtTime(time) {
   if (Number.isNaN(d.getTime())) return String(time);
   return `${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`;
 }
+// Who holds a task set, when and why, as `aq status` says it.
+const heldLine = (held) => [held.by && `by ${held.by}`, held.at && `at ${fmtTime(held.at)}`].filter(Boolean).join(" ")
+  + (held.reason ? `: ${held.reason}` : "");
 // A time of the header's lines: HH:MM today, else as fmtTime; "" for none.
 function fmtClock(time, now = new Date()) {
   const text = fmtTime(time), d = new Date(time);
@@ -612,8 +623,8 @@ export default class Queue extends View {
     if (!folder || checking() || this.runningBusy || !this.projects[folder]?.data?.project) return;
     this.runningBusy = true;
     try {
-      const r = await aq(folder, ["status", "--json"], { timeout: 20000 }).catch(() => null);
-      const running = r?.code === 0 ? parse(r.stdout)?.project?.running : undefined;
+      const r = await aq(folder, ["queue", "running"], { timeout: 20000 }).catch(() => null);
+      const running = runningOf(r);
       const p = this.projects[folder]; // load() may have replaced it
       if (this.here !== folder || !p?.data?.project || typeof running !== "boolean") return;
       p.data.project.running = running;
@@ -1211,7 +1222,7 @@ export default class Queue extends View {
       .when(set.agents?.length > 0, (el) => el.child(h_flex().flex_wrap().gap(2).children(set.agents.map((a) =>
         link(`set-agent-${key}-${a.agent}`, `${a.agent.replace(/_/g, " ")} (${a.terminal})`, () => this.goTerminal(a.terminal))))))
       .when(Boolean(set.waits), (el) => el.child(div().text_color(t.ansi3).whitespace_normal().child(`waits for: ${set.waits}`)));
-    const setColor = (s) => ({ "merge conflict": [t.ansi1], "review failed": [t.ansi1], waiting: [t.ansi3], proposed: [t.ansi3], "proposed-drop": [t.ansi3], passed: [t.muted], approved: [t.ansi4, "border"], verified: [t.ansi2, "border"] }[s] ?? [t.ansi4]);
+    const setColor = (s) => ({ "merge conflict": [t.ansi1], "merge test failed": [t.ansi1], "review failed": [t.ansi1], waiting: [t.ansi3], proposed: [t.ansi3], "proposed-drop": [t.ansi3], passed: [t.muted], approved: [t.ansi4, "border"], verified: [t.ansi2, "border"] }[s] ?? [t.ansi4]);
     // A step of a set's strip: filled while running, passed or failed; grey when not reached.
     const step = (key, s) => {
       const color = { running: t.ansi4, passed: t.ansi2, failed: t.ansi1 }[s.state];
@@ -1222,6 +1233,8 @@ export default class Queue extends View {
       return s.state === "skipped" ? grey.opacity(0.5).line_through() : grey;
     };
     // A set with stages: line 1 (with what `after` adds to it), the strip, the sessions and what it waits for.
+    // A held set's mark: who, when and why on hover.
+    const heldMark = (set, key) => div().id(`set-held-${key}`).flex_none().tooltip(heldLine(set.held)).child(badge("held", t.ansi3));
     const stagedSet = (set, key, after) => v_flex().gap(3)
       .child(h_flex().id(`set-line-${key}`).flex_wrap().gap(4).items_center().text_size(11).text_color(t.muted)
         .children(setParts(set).flatMap(([name, text], i) => {
@@ -1230,6 +1243,7 @@ export default class Queue extends View {
           return i ? [div().text_color(t.dim).child("·"), part] : [part];
         }))
         .child(badge(set.state, ...setColor(set.state)))
+        .when(Boolean(set.held), (el) => el.child(heldMark(set, key)))
         .children(after))
       .child(h_flex().id(`set-stages-${key}`).flex_wrap().gap(3).items_center().children(set.stages.map((s) => step(key, s))))
       .when(set.agents?.length > 0, (el) => el.child(h_flex().flex_wrap().gap(2).children(set.agents.map((a) =>
@@ -1355,7 +1369,7 @@ export default class Queue extends View {
           .when(!r.staged && Boolean(machine), (el) => el.child(badge(machine)))
           .child(badge(task.status ?? "?", ...statusColor(task.status)))
           .children(marksOf(task, key))
-          .when(conflict, (el) => el.child(badge("merge conflict", t.ansi1)))
+          .when(conflict, (el) => el.child(badge(mergeFailureText(task), t.ansi1)))
           .when(!r.staged && Boolean(task.merge_test), (el) => el.child(badge(`test: ${task.merge_test}`, testColor(testState(task.merge_test)))))
           .when(Boolean(repo), (el) => el.child(div().flex_none().max_w(80).truncate().text_size(10.5).text_color(t.dim).child(repo)))
           .when(this.mode === "all", (el) => el.child(div().flex_none().max_w(90).truncate().text_size(10.5).text_color(t.muted).child(this.name(folder)))))
@@ -1404,6 +1418,7 @@ export default class Queue extends View {
         .child(h_flex().gap(7).items_center().text_size(11)
           .child(div().flex_none().font_semibold().text_color(t.foreground).child(set.id))
           .child(badge(set.state, ...setColor(set.state)))
+          .when(Boolean(set.held), (el) => el.child(heldMark(set, key)))
           .when(Boolean(set.machine), (el) => el.child(badge(set.machine)))
           .child(div().flex_1().min_w(0).text_color(t.dim).child(`${set.cards.length} cards`))
           .when(this.mode === "all", (el) => el.child(project())))
@@ -1553,7 +1568,7 @@ export default class Queue extends View {
             cx.notify();
           })
           .child(svg(`mods/workspace-chrome/chevron-${this.footerOpen ? "down" : "right"}.svg`).size(11).flex_none().text_color(t.dim))
-          .child(div().flex_1().text_size(11.5).text_color(t.muted).child(proj ? `aq queue run is ${proj.running ? "running" : "not running"}${hereP.checkedAt ? ` · ${Math.max(0, Math.floor((Date.now() - hereP.checkedAt) / 1000))}s ago` : ""}` : "Queue and disks"))
+          .child(div().flex_1().text_size(11.5).text_color(t.muted).child(proj ? `aq queue run is ${proj.running ? "running" : "not running"}${hereP.checkedAt ? ` · checked ${Math.max(0, Math.floor((Date.now() - hereP.checkedAt) / 1000))}s ago` : ""}` : "Queue and disks"))
           .when(Boolean(proj) && !proj.running, (el) => el.child(button("aq-ensure", "Start", (cx) => this.startQueue(this.here, cx), t.accent))))
         .when(Boolean(this.footerMsg), (el) => el.child(div().text_size(11).text_color(t.ansi1).whitespace_normal().child(this.footerMsg)))
         .when(this.footerOpen && Boolean(qf), (el) => el.child(v_flex().id("footer-body").max_h(260).overflow_y_scrollbar()
