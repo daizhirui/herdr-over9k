@@ -81,8 +81,10 @@
 // aq gives are that machine's; this computer's vault copy is watched and opened.
 // Usage by role (decision 140): a folded block above the footer; open, it reads
 // `aq report usage --by-role --json` (with `--since 24h` while "Last 24 hours" is on):
-// a row per role with its share of the queue's output tokens, and its tokens per
-// model (input, cache write, cache read, output). Read only.
+// a row per role with its share of the queue's cost at list price and its cost, the share of
+// each vendor in its tooltip (decision 239), and its tokens per model (input, cache write, cache
+// read, output). With an aq that gives no `cost_percent`, the share is of the output tokens and
+// no cost shows. Read only.
 // Task graph (decision 155): a List | Graph switch next to the tabs. Graph runs `aq report graph --json`
 // (with `--all` while the "All tasks" switch is on) per shown project and draws each row's
 // `col`, `lanes_in` and `lanes_out` as cells of thin divs (nodes, vertical lines, elbows where a
@@ -365,6 +367,33 @@ const usageSum = (usage) => {
 const usageLine = (u) => `input ${fmtTok(u.input)} · cache write ${fmtTok(u.cache_write)} · cache read ${fmtTok(u.cache_read)} · output ${fmtTok(u.output)}`;
 // A role's models that used any tokens (aq lists a model with all zeros too).
 const modelRows = (usage) => Object.entries(usage ?? {}).filter(([, u]) => ["input", "cache_write", "cache_read", "output"].some((k) => Number(u?.[k]) > 0));
+// A cost in dollars, as the web page writes it.
+const fmtCost = (n) => { const v = Number(n) || 0; return v > 0 && v < 0.005 ? "<$0.01" : `$${v.toFixed(2)}`; };
+const fmtShare = (p) => `${(Number(p) || 0).toFixed(1)}%`;
+// The rows of the usage by role, from `aq report usage --by-role --json`: `percent` is the role's
+// share of the cost at list price, `cost` its cost, and `tip` has each vendor's share of it and
+// the models without a price. An aq without `cost_percent` gives the share of the output tokens,
+// no cost (null) and no tip.
+const roleRows = (data) => (data?.roles ?? []).map((r) => {
+  const priced = r.cost_percent != null;
+  const vendors = (priced && r.vendors) || [], unpriced = (priced && r.unpriced) || [];
+  return {
+    role: r.role,
+    name: `${r.role}${r.sessions > 1 ? ` ×${r.sessions}` : ""}`,
+    output: `output ${fmtTok(Number(r.output) || 0)}`,
+    cost: !priced ? null : unpriced.length && !vendors.length ? "no price" : fmtCost(r.cost),
+    percent: fmtShare(priced ? r.cost_percent : r.output_percent),
+    tip: [
+      ...(vendors.length ? ["Share of each vendor in this role's cost, at list price:"] : []),
+      ...vendors.map((v) => `${v.agent}: ${fmtShare(v.vendor_percent)} · ${fmtCost(v.cost)}`),
+      ...unpriced.map((m) => `${m}: no price`),
+    ].join("\n"),
+    models: modelRows(r.usage).map(([m, u]) => {
+      const tokens = usageLine(usageSum({ [m]: u })), none = unpriced.includes(m) ? " · no price" : "";
+      return { model: m, line: `${m}${none} · ${tokens}`, tip: `${m}${none}: ${tokens} · thinking ${fmtTok(Number(u.thinking) || 0)}` };
+    }),
+  };
+});
 const LEVEL_RANK = { ok: 0, warn: 1, critical: 2 };
 
 export default class Queue extends View {
@@ -1473,9 +1502,9 @@ export default class Queue extends View {
               .child(div().text_size(10).text_color(t.dim).child(label))))));
     };
 
-    // Usage by role: a row per role (share of the queue's output tokens), its models under it.
+    // Usage by role: a row per role (share of the queue's cost, and its cost), its models under it.
     const roleBlock = () => {
-      const ru = this.roleUsage, data = ru?.data, roles = data?.roles ?? [];
+      const ru = this.roleUsage, data = ru?.data, roles = roleRows(data);
       const open = this.roleOpen;
       return v_flex().flex_none().px(10).py(6).gap(4).border_t(1).border_color(t.border)
         .child(h_flex().id("role-head").gap(6).items_center().cursor_pointer()
@@ -1496,13 +1525,16 @@ export default class Queue extends View {
         .when(open && Boolean(data) && roles.length === 0, (el) => el.child(div().text_size(11).text_color(t.dim).child("No sessions")))
         .when(open && roles.length > 0, (el) => el.child(v_flex().id("role-body").max_h(260).overflow_y_scrollbar().gap(3)
           .children(roles.map((r) => v_flex().id(`role-${r.role}`).gap(1)
-            .child(h_flex().gap(6).text_size(11.5)
-              .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(`${r.role}${r.sessions > 1 ? ` ×${r.sessions}` : ""}`))
-              .child(div().flex_none().text_color(t.dim).child(`output ${fmtTok(Number(r.output) || 0)}`))
-              .child(div().flex_none().w(44).text_color(t.accent).child(`${Number(r.output_percent ?? 0).toFixed(1)}%`)))
-            .children(modelRows(r.usage).map(([m, u]) => div().id(`role-${r.role}-${m}`).pl(12).truncate().text_size(10.5).text_color(t.dim)
-              .tooltip(`${m}: ${usageLine(usageSum({ [m]: u }))} · thinking ${fmtTok(Number(u.thinking) || 0)}`)
-              .child(`${m} · ${usageLine(usageSum({ [m]: u }))}`)))))));
+            .child(h_flex().id(`role-row-${r.role}`).gap(6).text_size(11.5)
+              .when(Boolean(r.tip), (el) => el.tooltip(r.tip))
+              .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(r.name))
+              .child(div().flex_none().text_color(t.dim).child(r.output))
+              .when(r.cost !== null, (el) => el.child(div().flex_none().text_color(t.muted).child(r.cost)))
+              .child(div().flex_none().w(44).text_color(t.accent).child(r.percent)))
+            .children(r.models.map((m) => div().id(`role-${r.role}-${m.model}`).pl(12).truncate().text_size(10.5).text_color(t.dim)
+              .tooltip(m.tip)
+              .child(m.line)))))))
+        .when(open && roles.some((r) => r.cost !== null), (el) => el.child(div().text_size(10.5).text_color(t.dim).child("Costs are at list price")));
     };
 
     // The notices above the tabs (jam, version, slot setup, merge tests) are each as high as their
