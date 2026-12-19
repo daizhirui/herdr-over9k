@@ -18,8 +18,8 @@
 // Groups: Needs you, Blocked (with its reason), To review (auto-approved), Ready, one per task set, Set review,
 // In progress, Drafts, Done (folded). A row: id, title, role
 // and state, failures; a click opens it: the plan changes, the task's files (read in the
-// note reader of note-viewer.js, queue_panel.zh 2.3.1), the agent working on it or its
-// FAIL-<id> tab, the card reviewer of a task in a card review (`set_review_terminal`), and
+// note reader of note-viewer.js, queue_panel.zh 2.3.1), a label for each of its agents (the
+// card reviewer of a task in a card review too, `set_review_terminal`), its FAIL-<id> tab and
 // the buttons its state allows. A command that fails shows its error output under the row.
 // A row, opened or not, marks a held task (`held`, why in the tooltip) and an archived one
 // (`archived`; in the graph with "All tasks" on, an ended task that `status` does not list).
@@ -28,9 +28,12 @@
 // in To review). A one-card set shows in its card's opened row. A set with `stages` (queue_panel.zh 2.3
 // item 8): line 1 `<id> · kind · machine · slot folder · branch · n cards` and its state; the stages as
 // a strip of steps (grey not reached, blue running, green passed, red failed with why in the tooltip,
-// faint and struck through skipped; ×n when it ran more than once); its sessions, kept ones marked, a
-// click goes to the terminal; what it waits for; and its cards without role, machine or merge test.
-// From an aq without `stages`: its id, state, machine, slot, branch, agents and what it waits for. Ready: drafts design marked `ready` that are in no set;
+// faint and struck through skipped; ×n when it ran more than once); what it waits for; and its cards
+// without role, machine or merge test. From an aq without `stages`: its id, state, machine, slot, branch,
+// a label for each agent and what it waits for.
+// Workers (decision 308): no agent's facts show by themselves. A stage with a worker, or a role label
+// where there is no stage for it, is a pill in two parts: its name opens the details below (terminal,
+// round, kept, coding agent, model, effort, earlier launches), ↗ goes to the terminal of the session now. Ready: drafts design marked `ready` that are in no set;
 // while `auto_ready` is off its head says that they wait for it. An aq without `sets`: no such groups.
 // What else aq knows (queue_panel.zh 2.3 item 7), each only when the field is there: a task's
 // `merge_test` on its row, the last test of each integration branch and the slots that are not set up
@@ -283,14 +286,49 @@ function layoutRows(shown) {
   }
   return { groups, ready, sets };
 }
-// A set's sessions by the name `aq status` gives the agent.
+// Worker details (decision 308). A role of a set is named by the status field of its session in `agents`: the fields
+// are the keys of `SESSION_NAMES`. A stage of the strip stands for one role. A launch names the role by its launch role;
+// the set's worker is launched with the set's kind as its role.
 const SESSION_NAMES = { task_set_reviewer: "card reviewer", worker: "worker", reviewer: "code reviewer",
-  review_verifier: "review-verifier", impl_verifier: "impl-verifier" };
-const agentLabel = (a) => {
-  const details = [a.coding_agent, a.model, a.effort].filter(Boolean).join(" ");
-  return details ? `${a.terminal} (${details})` : a.terminal;
-};
-const sessionText = (a) => `${SESSION_NAMES[a.agent] ?? a.agent} ${agentLabel(a)}${a.kept ? " (kept)" : ""}`;
+  review_verifier: "review-verifier", impl_verifier: "impl-verifier", analyst: "analyst" };
+const STAGE_WORKERS = { "card review": "task_set_reviewer", impl: "worker", runs: "worker", agent: "worker",
+  "code review": "reviewer", "review verify": "review_verifier", "impl verify": "impl_verifier", check: "impl_verifier" };
+const LAUNCH_ROLES = { task_set_reviewer: "task-set-reviewer", reviewer: "review", review_verifier: "review-verifier",
+  impl_verifier: "impl-verifier" };
+const launchOrder = (a, b) => (Date.parse(a.time) || 0) - (Date.parse(b.time) || 0) || (a.round || 0) - (b.round || 0);
+// What is known of a role: its session now, the launch that started that session and the other launches. null: the role
+// has had no worker. `identity` changes when another session takes the role.
+function workerOf(field, session, launches) {
+  const sorted = [...launches].sort(launchOrder);
+  const current = (session && sorted.filter((l) => l.terminal === session.terminal).pop()) || null;
+  const earlier = sorted.filter((l) => l !== current);
+  if (!session && !earlier.length) return null;
+  const identity = session
+    ? [session.terminal, current?.time, session.coding_agent, session.model, session.effort].join("|") : "";
+  return { field, session, current, earlier, identity };
+}
+function setWorker(set, field) {
+  const role = field === "worker" ? set.kind : LAUNCH_ROLES[field];
+  // a review set's worker is launched as `review`: those launches are not a code reviewer's
+  const launches = field !== "worker" && role === set.kind ? [] : (set.launches ?? []).filter((l) => l.role === role);
+  return workerOf(field, set.agents?.find((a) => a.agent === field), launches);
+}
+// The roles no stage of the strip stands for: every role of a set from an aq without `stages`.
+function unstagedWorkers(set) {
+  const staged = new Set((set.stages ?? []).map((s) => STAGE_WORKERS[s.name]));
+  return Object.keys(SESSION_NAMES).filter((field) => !staged.has(field)).map((field) => setWorker(set, field)).filter(Boolean);
+}
+// The roles of a card's own agents that its task set does not already give access to.
+function taskWorkers(task, set) {
+  const sessions = AGENT_FIELDS.filter((field) => task[field])
+    .map((field) => ({ ...task.agents?.find((a) => a.agent === field), agent: field, terminal: task[field] }));
+  if (task.set_review_terminal) sessions.unshift({ agent: "task_set_reviewer", terminal: task.set_review_terminal });
+  const inSet = (a) => set?.agents?.some((b) => b.agent === a.agent && b.terminal === a.terminal);
+  return sessions.filter((a) => !inSet(a)).map((a) => workerOf(a.agent, a, []));
+}
+const known = (value) => (value == null || value === "" ? "unknown" : value);
+const keptWords = (kept) => (kept === true ? "yes" : kept === false ? "no" : "unknown");
+const agentLines = (a) => [`Coding agent: ${known(a.coding_agent)}`, `Model: ${known(a.model)}`, `Effort: ${known(a.effort)}`];
 function testProgress(progress) {
   const parts = [progress.completed != null && progress.total != null && `${progress.completed}/${progress.total} cases`,
     progress.percent != null && `${Math.round(progress.percent)}%`,
@@ -671,6 +709,7 @@ export default class Queue extends View {
     this.noticesOpen = false; // more than one notice: unfolded
     this.answeredOpen = false; // the resolved questions show
     this.openKinds = new Set(); // `${folder}|${kind}`: the kinds of waiting message whose texts show
+    this.openWorkers = new Map(); // `folder|owner|role` -> the identity of the session its open details are for
     this.grants = new Map(); // machine ("" for this one) -> { file, expires, folder, route }: this process's token file there (aq's grants are not per project)
     this.remoteDirs = new Map(); // private temp folders on other machines: dir -> { on, deleteAt }
     this.herdrMachines = null; // every name `hc machine ls` lists (this computer is not one), once read
@@ -1457,6 +1496,12 @@ export default class Queue extends View {
     run("tab.select", { id: p.tab });
     run("pane.focus", { pane: p.pane });
   }
+  // Whether the details of a role are open: not once the session they were opened for is gone or replaced.
+  isOpenWorker(slot, worker) {
+    const open = this.openWorkers.get(slot);
+    if (open !== undefined && open !== worker.identity) this.openWorkers.delete(slot);
+    return open === worker.identity;
+  }
   // Address (decision 302): go to the asking agent's terminal and mark the question. It answers nothing and needs no
   // admin grant; only the worker resolves it.
   addressQuestion(folder, question, cx) {
@@ -1537,29 +1582,68 @@ export default class Queue extends View {
     const toggle = (id, key, on, fn, armed) => button(id, `${key}: ${on ? "on" : "off"}`, fn, armed ? t.ansi3 : on ? t.ansi2 : t.muted);
     const dot = () => div().flex_none().size(6).rounded(3).bg(t.ansi2); // at work now
     const testColor = (state) => ({ running: t.ansi4, passed: t.ansi2, failed: t.ansi1 }[state] ?? t.muted);
+    // A pill: a stage of a set, or the label of a role. With a worker its name opens and closes the details and ↗ goes
+    // to the terminal of the session now; the two are apart, so neither does the other's work.
+    const pill = (id, text, look, tip, slot, worker) => {
+      const open = Boolean(worker) && this.isOpenWorker(slot, worker);
+      const name = div().id(worker ? `toggle-${slot}` : id).px(5).py(1).child(text).when(Boolean(tip), (el) => el.tooltip(tip));
+      const whole = look(h_flex().flex_none().items_center().rounded(4).border_1().text_size(10));
+      if (!worker) return whole.child(name);
+      const terminal = worker.session?.terminal;
+      return whole
+        .child(name.cursor_pointer().when(open, (el) => el.font_semibold()).hover((s) => s.opacity(0.75)).on_click((_e, cx) => {
+          cx.stop_propagation();
+          if (open) this.openWorkers.delete(slot); else this.openWorkers.set(slot, worker.identity);
+          cx.notify();
+        }))
+        .when(Boolean(terminal), (el) => el.child(div().id(`go-${slot}`).px(4).py(1).border_l(1).border_color(t.border)
+          .cursor_pointer().tooltip(`Go to ${terminal}`).hover((s) => s.opacity(0.75))
+          .on_click((_e, cx) => { cx.stop_propagation(); this.goTerminal(terminal); }).child("↗")));
+    };
+    const workerDetails = (slot, worker) => {
+      const { field, session, current, earlier } = worker;
+      const line = (text) => div().whitespace_normal().child(text);
+      const now = session
+        ? [`Terminal: ${session.terminal}`, ...(current ? [`Round: ${current.round}`] : []), `Kept: ${keptWords(session.kept)}`,
+          ...agentLines(session)].map(line)
+        : [line("No worker now")];
+      return v_flex().id(`worker-${slot}`).pl(8).gap(1).border_l(2).border_color(t.border).text_size(10.5)
+        .line_height("15px").text_color(t.muted)
+        .child(div().font_semibold().child(SESSION_NAMES[field]))
+        .children(now)
+        .children(earlier.map((l, i) => v_flex().id(`launch-${slot}-${i}`).pt(2)
+          .child(div().text_color(t.dim).child(`Earlier launch · round ${l.round}`))
+          .children([`Terminal: ${l.terminal}`, ...agentLines(l), `Launched: ${fmtTime(l.time)}`].map(line))));
+    };
+    const detailsOf = (owner, workers) => workers.filter((w) => w && this.isOpenWorker(`${owner}|${w.field}`, w))
+      .map((w) => workerDetails(`${owner}|${w.field}`, w));
+    // The labels that stand for a stage strip, and the details that are open below them.
+    const rolePills = (owner, workers) => (workers.length ? [h_flex().flex_wrap().gap(3).items_center()
+      .children(workers.map((w) => pill(null, SESSION_NAMES[w.field], (el) => el.border_color(t.border).text_color(t.accent),
+        null, `${owner}|${w.field}`, w))), ...detailsOf(owner, workers)] : []);
+
     // Where a task set is: its slot, branch, agents and what it waits for.
-    const setBody = (set, key) => v_flex().gap(1).text_size(10.5).line_height("15px").text_color(t.dim)
+    const setBody = (set, owner) => v_flex().gap(1).text_size(10.5).line_height("15px").text_color(t.dim)
       .when(Boolean(set.slot), (el) => el.child(div().whitespace_normal().child(`slot ${set.slot}`)))
       .when(Boolean(set.branch), (el) => el.child(div().whitespace_normal().child(`branch ${set.branch}`)))
-      .when(set.agents?.length > 0, (el) => el.child(h_flex().flex_wrap().gap(2).children(set.agents.map((a) =>
-        link(`set-agent-${key}-${a.agent}`, `${a.agent.replace(/_/g, " ")} (${agentLabel(a)})`, () => this.goTerminal(a.terminal))))))
-      .when(set.launches?.length > 0, (el) => el.child(v_flex().gap(2).children(set.launches.map((a) =>
-        div().text_color(t.muted).child(`Launch round ${a.round}: ${a.role} ${agentLabel(a)}`)))))
+      .children(rolePills(owner, unstagedWorkers(set)))
       .when(Boolean(set.waits), (el) => el.child(div().text_color(t.ansi3).whitespace_normal().child(`waits for: ${set.waits}`)));
     const setColor = (s) => ({ "merge conflict": [t.ansi1], "merge test failed": [t.ansi1], "review failed": [t.ansi1], waiting: [t.ansi3], proposed: [t.ansi3], "proposed-drop": [t.ansi3], passed: [t.muted], approved: [t.ansi4, "border"], verified: [t.ansi2, "border"] }[s] ?? [t.ansi4]);
     // A step of a set's strip: filled while running, passed or failed; grey when not reached.
-    const step = (key, s) => {
+    const step = (owner, set, s) => {
       const color = { running: t.ansi4, passed: t.ansi2, failed: t.ansi1 }[s.state];
-      const el = div().id(`stage-${key}-${s.name}`).px(5).py(1).flex_none().rounded(4).border_1().text_size(10).child(stageText(s))
-        .when(Boolean(s.reason), (el) => el.tooltip(s.reason));
-      if (color) return el.bg(color).border_color(color).text_color(t.background);
-      const grey = el.border_color(t.border).text_color(t.muted);
-      return s.state === "skipped" ? grey.opacity(0.5).line_through() : grey;
+      const look = (el) => {
+        if (color) return el.bg(color).border_color(color).text_color(t.background);
+        const grey = el.border_color(t.border).text_color(t.muted);
+        return s.state === "skipped" ? grey.opacity(0.5).line_through() : grey;
+      };
+      const worker = STAGE_WORKERS[s.name] && setWorker(set, STAGE_WORKERS[s.name]);
+      return pill(`stage-${owner}-${s.name}`, stageText(s), look, s.reason, worker && `${owner}|${worker.field}`, worker);
     };
-    // A set with stages: line 1 (with what `after` adds to it), the strip, the sessions and what it waits for.
+    // A set with stages: line 1 (with what `after` adds to it), the strip, the open details and what it waits for.
     // A held set's mark: who, when and why on hover.
     const heldMark = (set, key) => div().id(`set-held-${key}`).flex_none().tooltip(heldLine(set.held)).child(badge("held", t.ansi3));
-    const stagedSet = (set, key, after) => v_flex().gap(3)
+    const stagedSet = (set, key, owner, after) => v_flex().gap(3)
       .child(h_flex().id(`set-line-${key}`).flex_wrap().gap(4).items_center().text_size(11).text_color(t.muted)
         .children(setParts(set).flatMap(([name, text], i) => {
           const part = name === "id" ? div().font_semibold().text_color(t.foreground).child(text)
@@ -1569,12 +1653,10 @@ export default class Queue extends View {
         .child(badge(set.state, ...setColor(set.state)))
         .when(Boolean(set.held), (el) => el.child(heldMark(set, key)))
         .children(after))
-      .child(h_flex().id(`set-stages-${key}`).flex_wrap().gap(3).items_center().children(set.stages.map((s) => step(key, s))))
+      .child(h_flex().id(`set-stages-${key}`).flex_wrap().gap(3).items_center().children(set.stages.map((s) => step(owner, set, s))))
       .children(set.stages.filter((s) => s.progress).map((s) => testProgress(s.progress)))
-      .when(set.agents?.length > 0, (el) => el.child(h_flex().flex_wrap().gap(2).children(set.agents.map((a) =>
-        link(`session-${key}-${a.agent}`, sessionText(a), () => this.goTerminal(a.terminal))))))
-      .when(set.launches?.length > 0, (el) => el.child(v_flex().gap(2).children(set.launches.map((a) =>
-        div().text_color(t.muted).child(`Launch round ${a.round}: ${a.role} ${agentLabel(a)}`)))))
+      .children(detailsOf(owner, set.stages.map((s) => STAGE_WORKERS[s.name] && setWorker(set, STAGE_WORKERS[s.name]))))
+      .children(rolePills(owner, unstagedWorkers(set)))
       .when(Boolean(set.waits), (el) => el.child(div().text_size(10.5).text_color(t.ansi3).whitespace_normal().child(`waits for: ${set.waits}`)));
 
     // A row's marks: held, with why in the tooltip, and archived.
@@ -1618,9 +1700,6 @@ export default class Queue extends View {
     // head), conflicts, links, agent / fail jumps, the revert plan and the state's buttons.
     const detail = (r, key) => {
       const { task, tasks } = r;
-      const agents = AGENT_FIELDS.filter((field) => task[field]).map((field) => ({
-        ...task.agents?.find((a) => a.agent === field), field, terminal: task[field],
-      }));
       const fail = task.status === "failed" ? this.failTab(task.id) : null;
       const acts = buttons(r);
       const why = task.status === "blocked" ? null : reasonOf(task); // a blocked task's shows under its head
@@ -1635,9 +1714,7 @@ export default class Queue extends View {
         [`round ${task.set_review_round}`, task.set_review_state].filter(Boolean).join(" · ")]);
 
       const set = setOf(this.projects[r.folder]?.data, task);
-      const cardReviewer = task.set_review_terminal;
-      const links = agents.filter((a) => !set?.agents?.some((session) =>
-        session.agent === a.field && session.terminal === a.terminal));
+      const setOwner = set && `${r.folder}|${set.id}`;
 
       return v_flex().px(10).pb(8).gap(6)
           .when(Boolean(task.plan_delta), (el) => el.child(div().px(8).py(6).rounded(6).bg(t.background).text_size(11.5).line_height("16px")
@@ -1648,9 +1725,9 @@ export default class Queue extends View {
             .children(facts.map(([label, value]) => h_flex().gap(6).items_start()
               .child(div().flex_none().w(68).text_color(t.dim).child(label))
               .child(div().flex_1().min_w(0).whitespace_normal().text_color(label === "Held" ? t.ansi3 : t.muted).child(value))))))
-          .when(Boolean(set) && !r.inSet, (el) => el.child(set.stages ? stagedSet(set, key, []) : v_flex().gap(1)
+          .when(Boolean(set) && !r.inSet, (el) => el.child(set.stages ? stagedSet(set, key, setOwner, []) : v_flex().gap(1)
             .child(div().text_size(11).text_color(t.muted).child(["Task set", set.id, "·", set.state, set.machine ? `· ${set.machine}` : ""].join(" ").trim()))
-            .child(setBody(set, key))))
+            .child(setBody(set, setOwner))))
           .when(conflict && conflictFiles.length > 0, (el) => el.child(v_flex().gap(1).text_size(11).text_color(t.ansi1)
             .child(div().child("Conflicting files"))
             .children(conflictFiles.map((f, i) => div().id(`cf-${key}-${i}`).pl(8).truncate().text_color(t.muted).child(String(f))))))
@@ -1661,12 +1738,9 @@ export default class Queue extends View {
               : div().text_color(t.foreground).child(`${resolver.id}${resolver.status ? ` (${resolver.status})` : ""}`))))
           .when(files.length > 0, (el) => el.child(h_flex().flex_wrap().gap(2)
             .children(files.map(([k]) => noteLink(`file-${key}-${k}`, FILE_LABELS[k] ?? k, r.folder, task, k)))))
-          .when(links.length > 0 || Boolean(fail) || Boolean(cardReviewer), (el) => el.child(h_flex().flex_wrap().gap(2)
-            .when(Boolean(cardReviewer), (el) => el.child(link(`card-reviewer-${key}`, `Go to card reviewer (${cardReviewer})`, () => this.goTerminal(cardReviewer))))
-            .children(links.map((agent) =>
-              link(`agent-${key}-${agent.field}`, `Go to ${agent.field.replaceAll("_", " ")} (${agentLabel(agent)})`,
-                () => this.goTerminal(agent.terminal))))
-            .when(Boolean(fail), (el) => el.child(link(`fail-${key}`, `Go to ${FAIL}${task.id}`, () => this.goTab(fail))))))
+          .children(rolePills(`${r.folder}|${task.id}`, taskWorkers(task, set)))
+          .when(Boolean(fail), (el) => el.child(h_flex().flex_wrap().gap(2)
+            .child(link(`fail-${key}`, `Go to ${FAIL}${task.id}`, () => this.goTab(fail)))))
           .when(this.revertPlan?.key === key, (el) => el.child(v_flex().gap(1).px(8).py(5).rounded(6).bg(t.ansi1 + "1f").text_size(11.5).line_height("16px").text_color(t.ansi1)
             .child(div().child("Revert takes back:"))
             .children(this.revertPlan.plan.map((st, i) => div().id(`rv-${key}-${i}`).pl(8).whitespace_normal()
@@ -1754,7 +1828,7 @@ export default class Queue extends View {
     const setBlock = ({ folder, set, rows: cards }) => {
       const key = `${folder}|${set.id}`;
       const project = () => div().flex_none().max_w(90).truncate().text_size(10.5).text_color(t.muted).child(this.name(folder));
-      const head = set.stages ? v_flex().id(`set-${key}`).mt(6).px(8).py(3).child(stagedSet(set, key, this.mode === "all" ? [project()] : [])) : v_flex().id(`set-${key}`).mt(6).px(8).py(3).gap(2)
+      const head = set.stages ? v_flex().id(`set-${key}`).mt(6).px(8).py(3).child(stagedSet(set, key, key, this.mode === "all" ? [project()] : [])) : v_flex().id(`set-${key}`).mt(6).px(8).py(3).gap(2)
         .child(h_flex().gap(7).items_center().text_size(11)
           .child(div().flex_none().font_semibold().text_color(t.foreground).child(set.id))
           .child(badge(set.state, ...setColor(set.state)))

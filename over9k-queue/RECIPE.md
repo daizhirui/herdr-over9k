@@ -98,14 +98,20 @@ a 10px radius. Colours are theme names.
     `aq task-set hold` holds it (who, when and why in its tooltip); **the
     stages** as a strip of steps in the order of the flow (grey not reached, `ansi4`
     running, `ansi2` passed, `ansi1` failed with why in the tooltip, faint and struck
-    through skipped; "×n" when it ran more than once); **the sessions** (card
-    reviewer, worker, code reviewer, review-verifier, impl-verifier, each with its
-    terminal, "(kept)" when the set keeps it; a click goes to it); what it waits for
-    (`ansi3`). Each card is one line: id, title, status and `×N` failures; no role,
+    through skipped; "×n" when it ran more than once); **the workers**, see below;
+    what it waits for (`ansi3`). Each card is one line: id, title, status and `×N` failures; no role,
     machine or merge test, as the set shows them. A set of one card has no group:
     its card's opened row shows the same head. With an `aq` whose status has no
-    `stages`, the head is the id, state, machine, "n cards", slot, branch, a link to
-    each agent and what it waits for, and the cards' rows are as other rows.
+    `stages`, the head is the id, state, machine, "n cards", slot, branch, a label
+    for each agent and what it waits for, and the cards' rows are as other rows.
+  - **Workers:** no list of sessions or launches. A stage with a worker is a pill in
+    two parts. Its name opens and closes the worker's details below the strip: the
+    full terminal address, round, kept (yes, no or unknown), coding agent, model,
+    effort and earlier launches. "↗" at the right goes to the terminal of the session
+    now (none with history only). Details start closed, several can be open, and they
+    stay open over a refresh until another session takes the role. A role that no
+    stage stands for (also every role without `stages`, and a card's own agents) is a
+    label with the same two parts. A stage without a worker is as before.
 - **Rows**, 28px each: the id (`dim`), the title (12.5px, one line), `×N` in
   `ansi1` when it has failed, a green dot while an agent works on it, a role
   badge and a state badge (coloured by state), `test: <state>` when its merge is
@@ -116,8 +122,8 @@ a 10px radius. Colours are theme names.
 - **An opened row**, on `raised`: the plan changes, the facts that are set (Ready,
   Held with who, when and why, Merge test, Commits as short ids, Workdir, GPUs, Retry
   note, Accepted), its task set when that set has no group of its own, links to the
-  task's files (Card, Result, Review, Finding check, Acceptance, Analysis), each task
-  agent by role and terminal, and separate links to the FAIL tab and the card reviewer.
+  task's files (Card, Result, Review, Finding check, Acceptance, Analysis), a label for
+  each task agent and the card reviewer (see Workers), and a separate link to the FAIL tab.
   The row shows waiting IDs, the repair target and the card review round. It shows the
   review state while aq supplies it. The jam notice includes each root's held IDs. The row shows
   why the task is in its state (`ansi3`, when aq gives a reason: a proposed drop, a
