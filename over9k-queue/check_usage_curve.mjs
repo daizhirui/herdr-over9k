@@ -210,6 +210,13 @@ await answer(report({ impl: [null, ["x"]] }, 1, [["2026-12-14T09:00", "2026-12-1
 assert.equal(lines().length, 0); // no price is never a line at zero
 assert.equal(tips()[0].split("\n")[1], "impl: no price");
 assert.equal(legend()[0], "impl no price");
+// A model without tokens costs 0 with or without a price: it does not make a row partly priced.
+const idle = report({ impl: [0, ["x"]] }, 1, [["2026-12-14T09:00", "2026-12-14T10:00", { impl: null }, null, ["impl"]]]);
+const none = { model_costs: { "<synthetic>": 0, x: null }, usage: { "<synthetic>": { output: 0 }, x: { output: 5 } } };
+Object.assign(idle.roles[0], none);
+Object.assign(idle.total, none);
+await answer(idle);
+assert.deepEqual(legend(), ["impl no price", "Total no price"]);
 view.loadRoleUsage(cx);
 asked.at(-1).fail("aq: boom");
 await settle();

@@ -560,10 +560,12 @@ const curveView = (data) => {
     ...roles.map((role) => `${role}: ${fmtAmount(at(p, role), partly(p, role))}`),
     `Total: ${fmtAmount(p.total, Boolean(p.unpriced?.length))}`,
   ].join("\n"));
-  // The amounts of the range are the report's own: they have the undated usage too.
+  // The amounts of the range are the report's own: they have the undated usage too. A model that
+  // used no tokens costs 0 also without a price, so it does not say that the row has one.
+  const spent = (use) => !use || Object.values(use).some((n) => Number(n) > 0);
   const amount = (row) => {
     const unpriced = row?.unpriced ?? [];
-    const priced = Object.values(row?.model_costs ?? {}).some((cost) => cost != null);
+    const priced = Object.entries(row?.model_costs ?? {}).some(([model, cost]) => cost != null && spent(row.usage?.[model]));
     return fmtAmount(unpriced.length && !priced ? null : row?.cost, Boolean(unpriced.length));
   };
   const legend = [
