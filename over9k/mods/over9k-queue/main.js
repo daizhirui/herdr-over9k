@@ -71,7 +71,9 @@
 //    `cli`: aq is; the buttons stay usable), a jammed queue (decision 194: `jam` is not null; for how
 //    many minutes, with a line per root: the task, its state, how many tasks it holds up and how to
 //    release it), slots that are not set up, design notes that are not watched (decision 289:
-//    `project.design_notes_warning` is not null) and the last merge test of each integration branch.
+//    `project.design_notes_warning` is not null), the active design maintenance run (`design_maintenance`:
+//    whether it works, waits for your answer, is stuck or recovers, its scope, next step, terminals and
+//    open questions) and the last merge test of each integration branch.
 // 7. The tabs, and in the graph its search.
 // Footer: whether `aq queue run` serves the project (Start: `aq queue ensure --start`); free space
 // per machine and volume (this one's `disk_watch check --json`, each worker
@@ -2093,6 +2095,22 @@ export default class Queue extends View {
       if (design) {
         list.push({ rank: NOTICE_RANK.design, short: `${named(f)}design notes not watched`, color: t.ansi3,
           body: notice(`design-${f}`).bg(t.ansi3 + "1f").text_color(t.ansi3).whitespace_normal().child(`⚠ ${named(f)}${design.text}`) });
+      }
+      // Decisions 243 and 292: the active design maintenance run. An older aq sends no `design_maintenance`.
+      const run = data.design_maintenance;
+      if (run) {
+        const waits = { user: "waits for your answer", stuck: "stuck", recovery: "recovering", work: "working" };
+        const said = waits[run.waiting_for] ?? run.waiting_for, quiet = run.waiting_for === "work";
+        const lines = [`round ${run.round}, revision ${run.revision}`,
+          `scope: ${run.scope.length ? run.scope.join(", ") : "the whole design folder"}`,
+          `next: ${run.owner || "nobody"}: ${run.phase}`,
+          ...Object.values(run.workers).map((w) => `${w.assignment}: terminal ${w.terminal || "none"}`),
+          ...run.questions.map((q) => `${q.id}: reply in terminal ${q.terminal}`),
+          ...(run.problem ? [`problem: ${run.problem}`] : [])];
+        list.push({ rank: NOTICE_RANK.design, short: `${named(f)}design maintenance ${said}`, color: quiet ? t.border : t.ansi3,
+          body: notice(`maintenance-${f}`).bg((quiet ? t.border : t.ansi3) + "1f")
+            .child(div().font_semibold().whitespace_normal().child(`${named(f)}Design maintenance ${run.run}: ${said}`))
+            .children(lines.map((line, i) => div().id(`maintenance-${f}-${i}`).whitespace_normal().child(line))) });
       }
       // Decision 208: the last merge test of each integration branch itself.
       for (const test of data.merge_test ?? []) {
