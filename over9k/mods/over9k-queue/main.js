@@ -579,11 +579,11 @@ export default class Queue extends View {
     // Refresh whenever a task, result or review file changes (and every 30s).
     cx.spawn(async (cx) => {
       for (;;) {
+        const kicked = new Promise((ok) => { this.kick = ok; });
         await this.load(cx);
         if (checking()) return;
         const dirs = this.notesDirs();
         const watches = dirs.flatMap((n) => ["tasks", "results", "review"].map((d) => watchFolder(`${n}/${d}`)));
-        const kicked = new Promise((ok) => { this.kick = ok; });
         // A folder that isn't there yet can't be watched: the others (and the 30s) still are.
         await Promise.race([...watches.map((w) => w.catch(() => new Promise(() => {}))), kicked, cx.sleep(30000)]);
         for (const w of watches) w.cancel();
@@ -755,6 +755,7 @@ export default class Queue extends View {
   }
 
   async load(cx) {
+    const version = this.hereVersion;
     const next = {};
     const folders = this.folders();
     const read = (path) => readTextFile(path).catch(() => null);
@@ -772,6 +773,7 @@ export default class Queue extends View {
       const herdr = Object.fromEntries(Object.entries(configs[i]?.machines ?? {}).filter(([, m]) => m?.herdr).map(([name, m]) => [name, m.herdr]));
       next[folder] = data ? { queue: true, data, herdr, checkedAt: Date.now() } : { queue: true, error: errText(r, "aq status failed") };
     }));
+    if (version !== this.hereVersion) return;
     this.projects = next;
     this.prunePicked();
     this.syncMaxHours();
@@ -1174,7 +1176,8 @@ export default class Queue extends View {
     cx.spawn(async (cx) => {
       const r = await aqUser(folder, tokenFile, args, { timeout: 60000 }).catch((e) => ({ code: -1, stderr: String(e) }));
       if (key) this.busy.delete(key);
-      if (r?.code !== 0 && (!key || version === this.hereVersion)) {
+      if (key && version !== this.hereVersion) return cx.notify();
+      if (r?.code !== 0) {
         this.headerMsg = errText(r, `aq ${args.slice(0, 2).join(" ")} failed`); this.headerAt = at;
       }
       await this.load(cx);
