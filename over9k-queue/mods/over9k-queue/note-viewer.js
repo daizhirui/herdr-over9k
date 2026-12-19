@@ -146,6 +146,7 @@ export class NoteReader {
     this.watching = null;
     this.source = false; // the Source switch: the file's lines as they are
     this.at = 0; // the match the view is at
+    this.searches = new Map(); // "folder\npath" -> { query, at }: the search as the file was left
     this.scrollPending = false;
     this.handles = new Map(); // "folder\npath\nrendered|lines" -> ScrollHandle: each keeps its position
     this.handle = cx.focus_handle();
@@ -177,9 +178,12 @@ export class NoteReader {
     this.drop();
     this.key = key;
     this.path = path;
-    this.at = 0;
-    // A file already shown as lines keeps its position; a new one goes to its first match.
-    this.scrollPending = Boolean(this.query.value()) && !this.handles.has(`${key}\nlines`);
+    // Back to a file under the same search: the same match, and the view stays where it was.
+    // Else the view goes to the first match.
+    const left = this.searches.get(key), query = this.query.value();
+    const back = left?.query === query && this.handles.has(`${key}\nlines`);
+    this.at = back ? left.at : 0;
+    this.scrollPending = Boolean(query) && !back;
     this.watch(cx);
     this.read(cx);
     cx.notify();
@@ -190,6 +194,7 @@ export class NoteReader {
     this.watching?.cancel?.();
     this.watching = null;
     this.readSeq++;
+    if (this.key) this.searches.set(this.key, { query: this.query.value(), at: this.at });
     this.key = null;
     this.path = null;
     this.text = null;
@@ -323,7 +328,7 @@ export class NoteReader {
     const lines = (text ?? "").split(/\r?\n/);
     const query = this.query.value();
     const matches = findInLines(lines, query);
-    if (this.at >= matches.length) this.at = 0;
+    if (text != null && this.at >= matches.length) this.at = 0; // while loading, the number stays
     return root
       .child(h_flex().id("note-title").flex_none().min_h(38).px(14).gap(8).items_center()
         .child(div().flex_none().text_size(11.5).text_color(t.muted).child(note.project))

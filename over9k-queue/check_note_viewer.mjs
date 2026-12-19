@@ -425,7 +425,7 @@ assert.equal(words(reader.byId("note-source")), "Rendered");
 await reader.click("note-source");
 assert.equal(handle().y, 400);
 
-// A file keeps its position across tabs while a search is typed; a new one goes to its first match.
+// A file keeps its position and its match across tabs; a new one goes to its first match.
 await openFrom(alpha, "card");
 search.set_value("needle");
 search.emit("change", reader.cx);
@@ -438,15 +438,56 @@ await openFrom(alpha, "analysis");
 reader.render();
 assert.deepEqual(handle().items, [hits[0]]);
 handle().y = 90;
-await reader.click("note-tab-card");
+// Back through a tab and through a link, each drawn once while the file is still loading.
+const backToCard = async (go) => {
+  host.manual = true;
+  await go();
+  reader.render();
+  await reader.tick();
+  reader.render();
+  const [read] = host.pending.splice(0);
+  read.resolve(host.files.get(read.path));
+  host.manual = false;
+  await settle();
+};
+const assertAtSecond = () => {
+  assert.equal(words(reader.byId("note-count")), "2/3");
+  assert.equal(handle(), searched);
+  assert.deepEqual([handle().y, handle().items.length], [250, scrolls]);
+  assert.equal(scrollArea().items[hits[1]].items[0].highlights[0][2], "ansi3aa");
+};
+await backToCard(() => reader.click("note-tab-card"));
+assertAtSecond();
+await reader.click("note-next"); // on to the third, not the one just left
+assert.equal(words(reader.byId("note-count")), "3/3");
 reader.render();
-assert.equal(handle(), searched);
-assert.deepEqual([handle().y, handle().items.length], [250, scrolls]);
+assert.equal(handle().items.at(-1), hits[2]);
+await reader.click("note-previous");
+reader.render();
+handle().y = 250;
+const moved = handle().items.length;
 await reader.click("note-tab-analysis");
 reader.render();
 assert.deepEqual([handle().y, handle().items.length], [90, 1]);
+await backToCard(() => panel.click(linkOf(alpha, "card")));
+assert.equal(words(reader.byId("note-count")), "2/3");
+assert.deepEqual([handle().y, handle().items.length], [250, moved]);
+// Close and open again: the same match.
+await reader.click("note-close");
+await openFrom(alpha, "card");
+assert.equal(words(reader.byId("note-count")), "2/3");
+assert.equal(handle().items.length, moved);
+// Another search typed on another file starts at the first match here too, and the view goes there.
+await reader.click("note-tab-analysis");
+search.set_value("row");
+search.emit("change", reader.cx);
+await reader.click("note-tab-card");
+reader.render();
+assert.match(words(reader.byId("note-count")), /^1\//);
+assert.equal(handle().items.length, moved + 1);
 search.set_value("");
 search.emit("change", reader.cx);
+await reader.click("note-tab-analysis"); // the next section opens the card anew
 
 // A4: only the latest selection and read count; failures are told apart and show no old text.
 const answer = async (read, text) => { read.resolve(text); await settle(); };
