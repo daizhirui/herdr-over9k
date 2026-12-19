@@ -62,12 +62,18 @@
 //    reminded and when it last was, or "not set". Its buttons, as on the web page: Set with none;
 //    Edit, Resume (while paused) and Cancel goal (a second click confirms) with one. Set and Edit open
 //    a form for the text and the interval in minutes (1 to 1440). They run `aq queue goal`.
-// 6. The notices, in one box, the most urgent first; more than one fold into one line that a click
+// 6. What workers asked the user (decisions 301 and 302: `questions` of `aq status --json`), in one box: each question
+//    with its state, role and task, message and the terminal to answer in. Address goes to that terminal and runs
+//    `aq queue ask-user --address <id>`, which marks it and nothing else; only the worker resolves it. Resolved ones
+//    show on a click. Then the notices, in one box, the most urgent first; more than one fold into one line that a click
 //    opens (kept while the panel runs). A panel of another version than aq (decision 196: `cli` of a
 //    shown project's `aq status --json` is not CLI, and the box says which side is out of date; no
 //    `cli`: aq is; the buttons stay usable), a jammed queue (decision 194: `jam` is not null; for how
 //    many minutes, with a line per root: the task, its state, how many tasks it holds up and how to
-//    release it), slots that are not set up and the last merge test of each integration branch.
+//    release it), slots that are not set up, design notes that are not watched (decision 289:
+//    `project.design_notes_warning` is not null), the active design maintenance run (`design_maintenance`:
+//    whether it works, waits for your answer, is stuck or recovers, its scope, next step, terminals and
+//    open questions) and the last merge test of each integration branch.
 // 7. The tabs, and in the graph its search.
 // Footer: whether `aq queue run` serves the project (Start: `aq queue ensure --start`); free space
 // per machine and volume (this one's `disk_watch check --json`, each worker
@@ -362,7 +368,7 @@ function nextSetLine(project, readAt, now = Date.now()) {
 }
 // How urgent a notice is, the smallest first: another version than aq, a jammed queue, a failed
 // merge test, slots that are not set up, then the other merge tests (running, waiting, passed).
-const NOTICE_RANK = { cli: 0, jam: 1, "test-failed": 2, setup: 3, "test-running": 4, "test-waiting": 5, "test-passed": 6 };
+const NOTICE_RANK = { cli: 0, jam: 1, "test-failed": 2, setup: 3, design: 4, "test-running": 5, "test-waiting": 6, "test-passed": 7 };
 // A merge test's state: a task's `merge_test` ("waiting", "testing", "passed" or "<branch> fails its
 // tests") or the `state` of a branch's ("waiting", "running", "passed", "failed").
 const testState = (s) => (s === "testing" || s === "running" ? "running" : s === "passed" ? "passed"
@@ -628,6 +634,8 @@ export default class Queue extends View {
     try { this.graphAll = localStorage.getItem("queue.graphAll") === "1"; } catch { this.graphAll = false; }
     this.graphs = {}; // folder -> { all, data: aq report graph --json } or { all, error }
     this.graphSeq = 0; // a newer read makes an older one's answer stale
+    this.loadSeq = 0; // the number of the last status read started
+    this.loadedSeq = 0; // the number of the read shown: the answer of an older one is dropped
     this.open = null; // "folder|id" of the opened row
     this.lastFocus = null; // the terminal or Chat pane last focused (focusSource)
     this.noteWindow = null; // the note reader's window, in a layout without a reader block
@@ -661,6 +669,7 @@ export default class Queue extends View {
     this.headerMsg = null; // a header command's error output
     this.headerAt = "switch"; // the header line it is under: "switch", "hours", "messages" or "goal"
     this.noticesOpen = false; // more than one notice: unfolded
+    this.answeredOpen = false; // the resolved questions show
     this.openKinds = new Set(); // `${folder}|${kind}`: the kinds of waiting message whose texts show
     this.grants = new Map(); // machine ("" for this one) -> { file, expires, folder, route }: this process's token file there (aq's grants are not per project)
     this.remoteDirs = new Map(); // private temp folders on other machines: dir -> { on, deleteAt }
@@ -878,7 +887,7 @@ export default class Queue extends View {
   }
 
   async load(cx) {
-    const version = this.hereVersion;
+    const seq = ++this.loadSeq, version = this.hereVersion;
     const next = {};
     const folders = this.folders();
     const read = (path) => readTextFile(path).catch(() => null);
@@ -897,7 +906,8 @@ export default class Queue extends View {
       // readAt: what the times left in this status count from; checkedAt moves with each check of the daemon.
       next[folder] = data ? { queue: true, data, herdr, readAt: Date.now(), checkedAt: Date.now() } : { queue: true, error: errText(r, "aq status failed") };
     }));
-    if (version !== this.hereVersion) return;
+    if (version !== this.hereVersion || seq < this.loadedSeq) return;
+    this.loadedSeq = seq; // not the last started: reads that overlap each other would then never show
     this.projects = next;
     refreshNoteTabs(next);
     this.prunePicked();
@@ -1446,6 +1456,21 @@ export default class Queue extends View {
     if (s && !s.active) run("space.select", { id: s.id });
     run("tab.select", { id: p.tab });
     run("pane.focus", { pane: p.pane });
+  }
+  // Address (decision 302): go to the asking agent's terminal and mark the question. It answers nothing and needs no
+  // admin grant; only the worker resolves it.
+  addressQuestion(folder, question, cx) {
+    this.goTerminal(question.terminal);
+    const key = `${folder}|question-${question.id}`;
+    if (question.state !== "pending" || this.busy.has(key)) return;
+    this.busy.add(key);
+    delete this.errors[key];
+    cx.spawn(async (cx) => {
+      const r = await aq(folder, ["queue", "ask-user", "--address", question.id], { timeout: 30000 }).catch((e) => ({ code: -1, stderr: String(e) }));
+      this.busy.delete(key);
+      if (r?.code !== 0) this.errors[key] = errText(r, "aq queue ask-user failed");
+      await this.load(cx);
+    });
   }
   failTab(id) {
     for (const s of spaces()) {
@@ -2031,7 +2056,7 @@ export default class Queue extends View {
           .child("Cache-write cost may be too low: some cache writes did not say which are kept for 1 hour")));
     };
 
-    // The notices (version, jam, slot setup, merge tests): { rank, key, short (its part of the folded
+    // The notices (version, jam, slot setup, design notes, merge tests): { rank, key, short (its part of the folded
     // line), color, body }, the most urgent first.
     const named = (f) => (this.mode === "all" ? `${this.name(f)}: ` : "");
     const notice = (key) => v_flex().id(key).flex_none().px(10).py(5).gap(2).rounded(6).text_size(11.5).line_height("16px");
@@ -2068,6 +2093,28 @@ export default class Queue extends View {
             .children((m.slots ?? []).map((s, i) => div().id(`setup-${f}-${m.machine}-${i}`).whitespace_normal().child(`${s.slot}: ${s.why}`)))
             .child(div().text_color(t.muted).whitespace_normal().child(`Run: ${m.command}`)) });
       }
+      // Decision 289: why the design notes of the project are not watched.
+      const design = data.project?.design_notes_warning;
+      if (design) {
+        list.push({ rank: NOTICE_RANK.design, short: `${named(f)}design notes not watched`, color: t.ansi3,
+          body: notice(`design-${f}`).bg(t.ansi3 + "1f").text_color(t.ansi3).whitespace_normal().child(`⚠ ${named(f)}${design.text}`) });
+      }
+      // Decisions 243 and 292: the active design maintenance run. An older aq sends no `design_maintenance`.
+      const run = data.design_maintenance;
+      if (run) {
+        const waits = { user: "waits for your answer", stuck: "stuck", recovery: "recovering", work: "working" };
+        const said = waits[run.waiting_for] ?? run.waiting_for, quiet = run.waiting_for === "work";
+        const lines = [`round ${run.round}, revision ${run.revision}`,
+          `scope: ${run.scope.length ? run.scope.join(", ") : "the whole design folder"}`,
+          `next: ${run.owner || "nobody"}: ${run.phase}`,
+          ...Object.values(run.workers).map((w) => `${w.assignment}: terminal ${w.terminal || "none"}`),
+          ...run.questions.map((q) => `${q.id}: reply in terminal ${q.terminal}`),
+          ...(run.problem ? [`problem: ${run.problem}`] : [])];
+        list.push({ rank: NOTICE_RANK.design, short: `${named(f)}design maintenance ${said}`, color: quiet ? t.border : t.ansi3,
+          body: notice(`maintenance-${f}`).bg((quiet ? t.border : t.ansi3) + "1f")
+            .child(div().font_semibold().whitespace_normal().child(`${named(f)}Design maintenance ${run.run}: ${said}`))
+            .children(lines.map((line, i) => div().id(`maintenance-${f}-${i}`).whitespace_normal().child(line))) });
+      }
       // Decision 208: the last merge test of each integration branch itself.
       for (const test of data.merge_test ?? []) {
         const state = testState(test.state);
@@ -2095,6 +2142,39 @@ export default class Queue extends View {
           .child(div().flex_1().min_w(0).truncate().text_color(t.foreground)
             .child(open ? `${notices.length} notices` : `${notices.length} notices: ${notices.map((n) => n.short).join(" · ")}`))))
         .when(open, (el) => el.child(v_flex().id("notices-body").flex_none().max_h(240).overflow_y_scroll().gap(3).children(notices.map((n) => n.body))));
+    };
+
+    // What workers asked the user (decisions 301 and 302), over the notices. The answer is given in the terminal named;
+    // the message is plain text. An older aq sends no `questions`.
+    const questionStates = { pending: ["Pending", t.ansi3], addressing: ["Addressing", t.ansi4], resolved: ["Resolved", t.dim] };
+    const questionRow = ([f, q]) => {
+      const key = `${f}|question-${q.id}`, open = q.state !== "resolved", [word, color] = questionStates[q.state] ?? [q.state, t.muted];
+      const what = this.busy.has(key) ? "Running…" : q.state === "pending" ? "Address" : "Go to terminal";
+      return v_flex().id(key).flex_none().px(10).py(5).gap(2).rounded(6).text_size(11.5).line_height("16px")
+        .child(h_flex().flex_wrap().gap(6).items_center()
+          .child(div().flex_none().font_semibold().child(`${named(f)}${q.id}`))
+          .child(badge(word, color))
+          .child(div().text_color(t.dim).child([q.role, q.task, q.assignment].filter(Boolean).join(" ")))
+          .when(!q.current, (el) => el.child(div().text_color(t.dim).child("its work ended")))
+          .when(open && q.worker_gone, (el) => el.child(badge("worker replaced", t.ansi3)))
+          .child(div().flex_1())
+          .when(open, (el) => el.child(button(`address-${f}|${q.id}`, what, (cx) => this.addressQuestion(f, q, cx), t.accent))))
+        .child(div().whitespace_normal().child(q.message))
+        .when(open, (el) => el.child(div().text_color(t.muted).whitespace_normal().child(`reply in terminal ${q.terminal}`)))
+        .when(open && Boolean(q.problem), (el) => el.child(div().text_color(t.ansi3).whitespace_normal().child(q.problem)))
+        .when(Boolean(this.errors[key]), (el) => el.child(div().text_color(t.ansi1).whitespace_normal().child(this.errors[key])));
+    };
+    const asked = shownFolders.flatMap((f) => (this.projects[f]?.data?.questions?.items ?? []).map((q) => [f, q]));
+    const questionsBox = () => {
+      const open = asked.filter(([, q]) => q.state !== "resolved"), done = asked.filter(([, q]) => q.state === "resolved");
+      const waiting = shownFolders.reduce((n, f) => n + (this.projects[f]?.data?.questions?.outstanding ?? 0), 0);
+      return v_flex().id("questions").flex_none().mx(8).mt(8).p(2).gap(3).rounded(8).border_1().border_color(waiting ? t.ansi3 : t.border)
+        .child(h_flex().id("questions-head").flex_none().gap(6).px(8).py(3).items_center().text_size(11.5)
+          .child(div().flex_1().child(`Questions for you, open: ${waiting}`))
+          .when(done.length > 0, (el) => el.child(button("questions-done", `Resolved ${done.length}`, () => { this.answeredOpen = !this.answeredOpen; },
+            this.answeredOpen ? t.accent : undefined))))
+        .child(v_flex().id("questions-body").flex_none().max_h(240).overflow_y_scroll().gap(3)
+          .children([...open, ...(this.answeredOpen ? done : [])].map(questionRow)));
     };
 
     // The queue's goal with its buttons, as on the web page (decision 243); `line` is `goalLine` of it, null with none.
@@ -2280,7 +2360,8 @@ export default class Queue extends View {
         .children(under(null))
         .when(Boolean(headP), (el) => el.child(goalBlock(this.here, headP.goal, goal)))
         .children(under("goal")))
-      // 6: the notices.
+      // 6: the workers' questions, then the notices.
+      .when(asked.length > 0, (el) => el.child(questionsBox()))
       .when(notices.length > 0, (el) => el.child(noticesBox()))
       .child(h_flex().flex_wrap().min_h(30).gap(2).px(8).pt(5).items_center().text_size(11.5)
         .when(Boolean(this.here), (el) => el.child(tab("here", this.name(this.here), showHere, () => this.setMode("here"))))

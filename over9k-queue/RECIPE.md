@@ -63,11 +63,22 @@ a 10px radius. Colours are theme names.
     with no goal; with one, **Edit**, **Resume** (only while paused) and **Cancel
     goal**, which takes a second click. Set and Edit open a small form: the goal
     text, "Remind every [30] min", **Save** and **Cancel**.
+- **Questions**, under the header and above the notices, only when `aq status --json`
+  gives `questions` with items (decisions 301 and 302): one box, `ansi3` border while
+  one is open, headed "Questions for you, open: N". Each open question: its id,
+  its state as a badge (Pending `ansi3`, Addressing `ansi4`), its role and task,
+  the message as plain text, "reply in terminal <address>", "its work ended" or
+  "worker replaced" when so, and why it was not continued. **Address** (on a
+  Pending one) goes to that terminal and runs `aq queue ask-user --address <id>`;
+  on an Addressing one the button is **Go to terminal**. A click answers and
+  approves nothing. "Resolved N" shows the resolved ones. A command's error stands
+  under its question. The box scrolls past 240px.
 - **Notices**, under the header, in one box with a 1px border of the most urgent
   one's colour, the most urgent first: an `aq` of another version, a jammed queue,
   a failed merge test, slots that are not set up (each slot, why, and the command
-  to run; on an `ansi3` tint), then the other merge tests (branch, commit, state; a
-  green dot while it runs). A failed merge test is on an `ansi1` tint with the file
+  to run; on an `ansi3` tint), design notes that are not watched (decision 289: the
+  `text` of `project.design_notes_warning`, on an `ansi3` tint; gone once aq gives no
+  warning), then the other merge tests (branch, commit, state; a green dot while it runs). A failed merge test is on an `ansi1` tint with the file
   of its output. One notice shows as it is. More than one fold into one line, "3
   notices: …", which a click opens and closes; the panel keeps that choice while it
   runs. Open, the box scrolls past 240px.
