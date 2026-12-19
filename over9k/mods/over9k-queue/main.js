@@ -47,6 +47,8 @@
 //    merge_test (turning auto_impl or auto_decide on takes a second click; off takes one), each an
 //    `aq queue set`. A switch is green when on and muted when off. merge_test is greyed out while the
 //    config has no test command; auto_ready and merge_test are hidden with an aq that has no such field.
+//    Under them, while a card waits for a task set, one line says how long the next set still waits for
+//    more cards (`project.next_set`, decision 276), counting down on the panel's own redraws.
 // 4. auto_impl's details, always: the max-hours box, so the limit can be set before auto_impl is on;
 //    while it is on also since when and, with a limit, when it ends (`auto_impl_since` plus the limit);
 //    why it stopped itself.
@@ -328,6 +330,23 @@ function autoImplLine(project, now = new Date()) {
     ends: on && Number.isFinite(from) && hours > 0 ? fmtClock(from + hours * 3600000, now) : "",
     stopped: stopped == null ? null : typeof stopped === "string" ? stopped : (stopped.reason ?? JSON.stringify(stopped)),
   };
+}
+// Seconds as "12m 34s", with the hours when there are any.
+const fmtDuration = (s) => `${s >= 3600 ? `${Math.floor(s / 3600)}h ` : ""}${Math.floor(s / 60) % 60}m ${s % 60}s`;
+// The header's line of the next task set (decision 276), from `project.next_set` of a status read at `readAt`:
+// { text, time, tip }, or null with no card waiting, a stopped daemon or an aq that gives none.
+function nextSetLine(project, readAt, now = Date.now()) {
+  const next = project?.next_set;
+  if (!next || project.running === false) return null;
+  const tip = "The set can form sooner if a limit is reached or no unfinished draft remains.";
+  if (next.state === "timed") {
+    const left = Math.ceil(next.seconds - (now - readAt) / 1000);
+    if (left > 0) return { text: "Next task set in", time: fmtDuration(left), tip };
+  }
+  if (next.state === "timed" || next.state === "due") return { text: "Next task set on next tick", tip };
+  if (next.state === "paused") return { text: "Task set formation paused · auto_ready off" };
+  if (next.state === "no_candidate") return { text: "Ready cards waiting · no eligible set" };
+  return null;
 }
 // How urgent a notice is, the smallest first: another version than aq, a jammed queue, a failed
 // merge test, slots that are not set up, then the other merge tests (running, waiting, passed).
@@ -747,6 +766,7 @@ export default class Queue extends View {
       const p = this.projects[folder]; // load() may have replaced it
       if (this.here !== folder || !p?.data?.project || typeof running !== "boolean") return;
       p.data.project.running = running;
+      if (!running) delete p.data.project.next_set; // a stopped daemon forms no set: the next read says it anew
       p.checkedAt = Date.now();
       cx.notify();
     } finally {
@@ -780,7 +800,8 @@ export default class Queue extends View {
       const data = r?.code === 0 ? parse(r.stdout) : null;
       if (data && routes.has(folder)) this.localizeNotes(data, configs[i]);
       const herdr = Object.fromEntries(Object.entries(configs[i]?.machines ?? {}).filter(([, m]) => m?.herdr).map(([name, m]) => [name, m.herdr]));
-      next[folder] = data ? { queue: true, data, herdr, checkedAt: Date.now() } : { queue: true, error: errText(r, "aq status failed") };
+      // readAt: what the times left in this status count from; checkedAt moves with each check of the daemon.
+      next[folder] = data ? { queue: true, data, herdr, readAt: Date.now(), checkedAt: Date.now() } : { queue: true, error: errText(r, "aq status failed") };
     }));
     if (version !== this.hereVersion) return;
     this.projects = next;
@@ -2054,6 +2075,7 @@ export default class Queue extends View {
     const tick = headP?.last_tick?.time ? headP.last_tick : null;
     const goal = goalLine(headP?.goal);
     const impl = headP ? autoImplLine(headP) : null;
+    const nextSet = headP ? nextSetLine(headP, hereP.readAt) : null;
     // What belongs under a line of the header: its confirms, the password box and a command's error
     // output. at null: the password box of a button that is not in the header (a row's, the footer's).
     const confirm = (id, text, cancel) => h_flex().gap(6).mx(14).mb(8).px(8).py(5).items_center().rounded(6).bg(t.ansi3 + "1f")
@@ -2102,6 +2124,11 @@ export default class Queue extends View {
               .text_size(11.5).text_color(t.dim).child("merge_test: no test command in the config")
             : toggle("merge-test-toggle", "merge_test", Boolean(headP.merge_test), (cx) => this.toggle(this.here, "merge_test", Boolean(headP.merge_test), cx))))))
         .children(under("switch"))
+        // The next task set: only the time left is green.
+        .when(Boolean(nextSet), (el) => el.child(h_flex().id("header-next-set").flex_wrap().gap(4).px(14).pb(8).items_center().text_size(10.5).text_color(t.dim)
+          .when(Boolean(nextSet?.tip), (line) => line.tooltip(nextSet.tip))
+          .child(div().child(nextSet?.text))
+          .when(Boolean(nextSet?.time), (line) => line.child(div().text_color(t.ansi2).child(nextSet.time)))))
         // 4: auto_impl's details, also while it is off, so that the limit can be set first.
         .when(Boolean(impl), (el) => el.child(h_flex().id("header-auto-impl").flex_wrap().gap(4).px(14).pb(8).items_center().text_size(10.5).text_color(t.dim)
           .child(div().child(impl.on ? `auto_impl on${impl.since ? ` since ${impl.since}` : ""} · total time` : "auto_impl total time"))

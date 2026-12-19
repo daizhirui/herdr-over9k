@@ -25,6 +25,14 @@ a 10px radius. Colours are theme names.
      says `on` (`ansi2` text and border) or `off` (`muted`), as `auto_messages`
      below does too. `merge_test` is greyed out ("no test command in the config")
      while the config has no `merge_test_command`.
+     While a card waits for a task set, one line in 10.5px `dim` stands right under
+     the switches: "Next task set in 12m 34s", with only the time left in `ansi2`,
+     or "Next task set on next tick", "Task set formation paused · auto_ready off"
+     or "Ready cards waiting · no eligible set". The tooltip of the first two says
+     that the set can form sooner if a limit is reached or no unfinished draft
+     remains. The time is how long the set still waits for more cards, not when
+     work starts. It counts down on the panel's redraws and is read again with
+     each status. No line with no ready card, a stopped daemon or an older aq.
   4. **`auto_impl`'s details**, always, in 10.5px `dim`, so the limit can be set
      before `auto_impl` is on. Off: "auto_impl total time [ ] hours", with the box
      for that limit. On: "auto_impl on since 18:00 · total time [3] hours · ends
