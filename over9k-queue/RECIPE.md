@@ -16,6 +16,7 @@ a 10px radius. Colours are theme names.
      (aq queue stop)" in `ansi1` while the status says it was stopped, and the last tick
      ("tick 20:18 ok", or "failed" in `ansi1`). It wraps when the panel is too narrow. A
      time of today is HH:MM, of another day MM-DD HH:MM.
+     The project name shows the full path on hover.
   2. Outlined badges (10px, `muted`) counting the tasks that need you, are in progress,
      or are drafts. On the right: the tokens used, and the lowest free space over every
      machine and volume (`ansi2` ok, `ansi3` warn, `ansi1` critical).
@@ -36,7 +37,8 @@ a 10px radius. Colours are theme names.
      **Dismiss**. With none waiting, N is 0, there are no chips, and Send and Dismiss are
      greyed out and do nothing. A click on a chip shows that kind's texts under the
      line, each with its time, on `raised` (scrolling past 160px); another click
-     hides them. With an `aq` whose status has no `messages`, this line does not show.
+     hides them. A separate count shows messages sent and awaiting receipt. With an
+     `aq` whose status has no `messages`, this line does not show.
   - **Confirms and errors** stand under the line they belong to: the second-click
     confirms and a switch's error under the switches, the hours box's under its
     line, Send's and Dismiss's under the messages. The password box is under the
@@ -89,8 +91,10 @@ a 10px radius. Colours are theme names.
 - **An opened row**, on `raised`: the plan changes, the facts that are set (Ready,
   Held with who, when and why, Merge test, Commits as short ids, Workdir, GPUs, Retry
   note, Accepted), its task set when that set has no group of its own, links to the
-  task's files (Card, Result, Review, Finding check, Acceptance, Analysis), "Go to <agent>"
-  or "Go to FAIL-<id>", "Go to card reviewer" while the task is in a card review,
+  task's files (Card, Result, Review, Finding check, Acceptance, Analysis), each task
+  agent by role and terminal, and separate links to the FAIL tab and the card reviewer.
+  The row shows waiting IDs, the repair target and the card review round. It shows the
+  review state while aq supplies it. The jam notice includes each root's held IDs. The row shows
   why the task is in its state (`ansi3`, when aq gives a reason: a proposed drop, a
   failure, a rejection, ...), and the buttons its state allows. A failed command's error output shows under the row on an `ansi1` tint.
   A blocked task shows its reason under its row, opened or not. The task opened in
