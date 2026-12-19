@@ -530,6 +530,7 @@ export default class Queue extends View {
     this.footerOpen = false;
     this.roleOpen = false; // the usage-by-role block is open
     this.roleRecent = false; // its "Last 24 hours" switch
+    this.roleScroll = ScrollHandle.new();
     this.roleUsage = null; // aq report usage --by-role --json: { folder, since, data } or { folder, since, error }
     this.roleSeq = 0; // a newer read makes an older one's answer stale
     this.cardsOpen = false; // the cards-per-day block is open
@@ -1819,8 +1820,8 @@ export default class Queue extends View {
     const roleBlock = () => {
       const ru = this.roleUsage, data = ru?.data, roles = roleRows(data);
       const open = this.roleOpen;
-      return v_flex().flex_none().px(10).py(6).gap(4).border_t(1).border_color(t.border)
-        .child(h_flex().id("role-head").gap(6).items_center().cursor_pointer()
+      return v_flex().flex_initial().min_h(0).px(10).py(6).gap(4).border_t(1).border_color(t.border)
+        .child(h_flex().id("role-head").flex_none().gap(6).items_center().cursor_pointer()
           .on_click((_e, cx) => {
             this.roleOpen = !this.roleOpen;
             if (this.roleOpen) cx.spawn(async (cx) => this.loadRoleUsage(cx));
@@ -1831,23 +1832,26 @@ export default class Queue extends View {
           .when(open, (el) => el.child(button("role-recent", "Last 24 hours", (cx) => {
             this.roleRecent = !this.roleRecent;
             this.roleUsage = null;
+            this.roleScroll.scroll_to_item(0);
             cx.spawn(async (cx) => this.loadRoleUsage(cx));
           }, this.roleRecent ? t.accent : null))))
         .when(open && Boolean(ru?.error), (el) => el.child(div().text_size(11).text_color(t.ansi1).whitespace_normal().child(ru.error)))
         .when(open && !ru, (el) => el.child(div().text_size(11).text_color(t.dim).child("Loading…")))
         .when(open && Boolean(data) && roles.length === 0, (el) => el.child(div().text_size(11).text_color(t.dim).child("No sessions")))
-        .when(open && roles.length > 0, (el) => el.child(v_flex().id("role-body").max_h(260).overflow_y_scrollbar().gap(3)
-          .children(roles.map((r) => v_flex().id(`role-${r.role}`).gap(1)
-            .child(h_flex().id(`role-row-${r.role}`).gap(6).text_size(11.5)
+        // Only the viewport shrinks. Its children keep their full height and overflow it.
+        .when(open && roles.length > 0, (el) => el.child(v_flex().id("role-body").flex_initial().min_h(0).max_h(260)
+          .overflow_y_scrollbar().track_scroll(this.roleScroll).gap(3)
+          .children(roles.map((r) => v_flex().id(`role-${r.role}`).flex_none().gap(1)
+            .child(h_flex().id(`role-row-${r.role}`).flex_none().gap(6).text_size(11.5)
               .when(Boolean(r.tip), (el) => el.tooltip(r.tip))
               .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(r.name))
               .child(div().flex_none().text_color(t.dim).child(r.output))
               .when(r.cost !== null, (el) => el.child(div().flex_none().text_color(t.muted).child(r.cost)))
               .child(div().flex_none().w(44).text_color(t.accent).child(r.percent)))
-            .children(r.models.map((m) => div().id(`role-${r.role}-${m.model}`).pl(12).truncate().text_size(10.5).text_color(t.dim)
+            .children(r.models.map((m) => div().id(`role-${r.role}-${m.model}`).flex_none().pl(12).truncate().text_size(10.5).text_color(t.dim)
               .tooltip(m.tip)
               .child(m.line)))))))
-        .when(open && roles.some((r) => r.cost !== null), (el) => el.child(div().text_size(10.5).text_color(t.dim).child("Costs are at list price")));
+        .when(open && roles.some((r) => r.cost !== null), (el) => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child("Costs are at list price")));
     };
 
     // The notices (version, jam, slot setup, merge tests): { rank, key, short (its part of the folded

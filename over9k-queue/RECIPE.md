@@ -130,7 +130,9 @@ a 10px radius. Colours are theme names.
   Hovering a role's row shows each vendor's share of the role's cost, with its cost,
   and the models without a price. Under the row, one line per model has its tokens;
   a model without a price says "no price", and no cost or percent counts it. "Last
-  24 hours" limits it to the last day.
+  24 hours" limits it to the last day. The role and model rows scroll independently
+  of the task list within a viewport up to 260 px tall. The heading, time filter
+  and price note stay outside the scrolling rows.
 - **Footer**, with a 1px `border` above: "aq queue run is running" / "is not
   running" (with Start) "· checked 3s ago" (since the panel last looked), folding open to each machine's volumes (free space
   per path), the agent folders' sizes, "Start disk_watch" when it isn't running,
