@@ -228,7 +228,7 @@ function groupOf(task, project, tasks = []) {
   if (s === "blocked") return "blocked"; // decision 154: its own group, each row shows blocked_reason
   if (s === "verified" && task.role !== "exp" && task.merge_conflict && !task.resolved_by
     && !tasks.some((x) => x.resolves === task.id && !isOver(x))) return "need";
-  if (s === "verified") return task.role === "exp" ? "done" : project?.auto_merge ? "active" : "need";
+  if (s === "verified") return task.role === "exp" ? "done" : project?.auto_merge && !task.merge_error ? "active" : "need";
   if (s === "reviewed" && (task.role === "review" || task.role === "analysis")) return "done";
   if (s === "draft" || s === "rejected") return "draft";
   if (s === "merged" || s === "dropped" || s === "reverted") return "done";
@@ -390,7 +390,7 @@ function sessionMatch(projects, machine, folder) {
 // Why a task is in its state: `reason` of `aq status --json`; an aq whose status has none still
 // gives a blocked task's `blocked_reason`. null: nothing to show.
 function reasonOf(task) {
-  const text = task.reason || (task.status === "blocked" ? task.blocked_reason : null);
+  const text = task.merge_error || task.reason || (task.status === "blocked" ? task.blocked_reason : null);
   return typeof text === "string" && text.trim() ? text : null;
 }
 // Decision 217: the keys ("folder|id") of the graph rows the search text matches, in the order the
@@ -1359,7 +1359,7 @@ export default class Queue extends View {
         button(`drop-${id}`, "Drop", (cx) => this.act(folder, id, ["task", "approve", id], cx), t.ansi1),
         button(`undrop-${id}`, "Keep the task", (cx) => this.act(folder, id, ["task", "reject", id], cx)),
       ];
-      if (task.status === "verified" && task.role === "impl" && !project?.auto_merge && !task.merge_conflict) return [
+      if (task.status === "verified" && task.role === "impl" && (!project?.auto_merge || task.merge_error) && !task.merge_conflict) return [
         button(`keep-${id}`, "Keep", (cx) => this.act(folder, id, ["task", "keep", id], cx), t.accent),
       ];
       return [];
