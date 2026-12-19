@@ -99,6 +99,9 @@ Left to right. All colours are theme names (`canvas`, `chrome`, `background`,
     - **The panes' place is a stack too** (`work-main`): the tab's panes
       (`main`) or the Preview in full (`preview-full`, `over9k-preview` with
       props `{view: "full"}`).
+    - **The note reader**, `note-reader` (`over9k-queue`, props
+      `{view: "reader"}`), between them and the side panel, hidden until a
+      note link in the Queue opens it.
   - **Status bar**, 28px: Herdr's `workspace-status`.
 
 **To-do panel:**
@@ -166,6 +169,48 @@ Left to right. All colours are theme names (`canvas`, `chrome`, `background`,
   catalog, most installed first, with Install), then the marketplaces. MCP: a
   status dot (`ansi2`, `ansi3`, `ansi1`, `dim`), name, source badge, state, and
   the URL or command under it; Authenticate on the ones that need signing in.
+## Queue note reader
+
+The side panel's Queue (`over9k-queue`; [its recipe](../over9k-queue/RECIPE.md)) shows
+your projects' agent queue.
+
+Each link of an opened task (Card, Result, Review, Finding check, Acceptance,
+Analysis), in the list, in the Graph's detail and on a Resolve card, opens that
+note in Herdr, read only. A note that isn't there yet has no link. Terminal and
+FAIL links work as before.
+
+- **Open:** click a link. The main area splits into equal halves: your panes stay on
+  the left as they were, the note is on the right, and the Queue stays where it is,
+  at its width and scroll position. Another click reuses the same reader.
+- **What you see:** the project, task id and title, **Open in Obsidian** and
+  **Close**, a tab for each of the task's notes, a search field with **Source**, and
+  the note as Markdown. Front matter shows as a code block and HTML as text.
+- **Switch:** click a tab, or another link in the Queue. Each file of each project
+  keeps its own reading position.
+- **Read:** scroll, select and copy. A change to the file shows by itself. A file
+  that is missing or that may not be read shows why, in place of the old text.
+- **Search:** type in "Find in note". The note shows as its source lines, every match
+  marked, with `2/5`; Enter or ↓ goes to the next, ↑ to the one before. An empty
+  field shows the rendered note where you left it. **Source** shows the lines without
+  a search, also for something the rendered view can't display.
+- **Open in Obsidian** opens the file shown, else in the system's viewer. Nothing
+  else starts another app, and the reader never writes a note or runs `aq`.
+- **Return:** Esc or **Close** hides the reader, your panes get the whole width back,
+  and the keyboard goes to the terminal or Chat it came from, when that is still in
+  the shown tab.
+
+- **Checked with a fake host** (`node over9k-queue/check_note_viewer.mjs
+  <main.js>`): the links and paths (two projects with the same task ids, a project
+  whose daemon is on another computer), the layout calls of open and close, the
+  focus calls of Close and Escape, the reading position each file keeps, search,
+  refresh and read failures, late answers, the Obsidian calls, and the window of a
+  layout without a reader block.
+- **Needs a look in a running Herdr:** the two halves on screen, the keyboard after
+  Close and Escape (also from the search field), a closed terminal while reading,
+  selecting and copying, long tables and code, the position after a tab switch in a
+  long note, search marks, refresh of a file Obsidian saves, and dragging the window
+  of a layout without a reader block.
+
 ## How it behaves
 
 - **Agent status** (sidebar, tabs, Timeline):
@@ -316,13 +361,15 @@ Left to right. All colours are theme names (`canvas`, `chrome`, `background`,
     (over9k-footer, `props.footer: true`).
   - `work` column: `tabs` (over9k-tabs), `work-body` row, and `status`
     (workspace-status).
-  - `work-body` row: `main` (`tab: active`, with a pane header from `pane`)
-    and `panel`, a column holding the `panel-body` stack: files, changes,
-    todos, prompts, extensions, preview.
+  - `work-body` row: `main` (`tab: active`, with a pane header from `pane`),
+    `note-reader` (hidden) and `panel`, a column holding the `panel-body`
+    stack: files, changes, todos, queue, prompts, extensions, preview.
 - **Mods**, all `"place": "none"`:
   - `over9k`: the sidebar. It also writes shared state the others read:
     `over9k.recentAgents`, `projects.pinned`, `projects.listed`.
   - `over9k-usage`, `over9k-footer`, `over9k-tabs`.
+  - `over9k-queue`: the Queue panel (`main.js`) and the note reader
+    (`note-viewer.js`).
   - `over9k-todos` (with `todo.sh`, `todo-cross.py`, `todo-hook.sh`),
     `over9k-prompts` (with `prompts.py`) and `over9k-extensions` (with
     `extensions.py`).

@@ -40,9 +40,11 @@ export const exec = (_program, argv) => new Promise((done) => asked.push({
   fail: (text) => done({ code: 1, stdout: "", stderr: text }),
 }));
 export const home = () => "/h", spaces = () => [], panes = () => [], terminals = () => [], focused = () => null, shared = () => null, fix = (x) => x;
+export const TextView = {}, props = () => null, setShared = () => {}, openOverlay = () => "o", closeOverlay = () => {};
 `);
-const source = readFileSync(process.argv[2], "utf8")
-  .replace(/from "(gpui-kit|gpui-base|herdr|\.\/paths\.js)"/g, `from "${stubs}"`);
+const stubbed = (path) => readFileSync(path, "utf8").replace(/from "(gpui-kit|gpui-base|herdr|\.\/paths\.js)"/g, `from "${stubs}"`);
+const noteViewer = moduleURL(stubbed(process.argv[2].replace(/main\.js$/, "note-viewer.js")));
+const source = stubbed(process.argv[2]).replace('"./note-viewer.js"', `"${noteViewer}"`);
 const { asked, InputState, ScrollHandle } = await import(stubs);
 const { default: Queue } = await import(moduleURL(source));
 

@@ -17,10 +17,10 @@
 // no merged.json, the panel says its queue has not been started and runs no aq for it.
 // Groups: Needs you, Blocked (with its reason), To review (auto-approved), Ready, one per task set, Set review,
 // In progress, Drafts, Done (folded). A row: id, title, role
-// and state, failures; a click opens it: the plan changes, the task's files (in
-// Preview), the agent working on it or its FAIL-<id> tab, the card reviewer of a task in a
-// card review (`set_review_terminal`), and the buttons its
-// state allows. A command that fails shows its error output under the row.
+// and state, failures; a click opens it: the plan changes, the task's files (read in the
+// note reader of note-viewer.js, queue_panel.zh 2.3.1), the agent working on it or its
+// FAIL-<id> tab, the card reviewer of a task in a card review (`set_review_terminal`), and
+// the buttons its state allows. A command that fails shows its error output under the row.
 // A row, opened or not, marks a held task (`held`, why in the tooltip) and an archived one
 // (`archived`; in the graph with "All tasks" on, an ended task that `status` does not list).
 // Task sets (design agent_workflow.zh 2.23, decisions 221, 235): a set of `sets` of `aq status --json`
@@ -127,9 +127,10 @@ import { View, div, svg } from "gpui-kit";
 // For the cost curve's PathBuilder: read from the namespace, a host without it still loads the panel.
 import * as kit from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, ScrollHandle } from "gpui-base";
-import { theme, appHome, readTextFile, writeTextFile, watchFolder, run, notify, hc, layout, checking } from "herdr";
+import { theme, appHome, readTextFile, writeTextFile, watchFolder, run, notify, hc, layout, checking, props } from "herdr";
 // Folders in one form on Windows (paths.js; over9k's, copied).
 import { exec, home, spaces, panes, terminals, focused, shared, fix } from "./paths.js";
+import { NoteReader, FILE_LABELS, focusSource, openNoteState, showNote, refreshNoteTabs } from "./note-viewer.js";
 
 const CONFIG = ".aq/00-queue.user.toml"; // a project with a queue has this; never parsed here
 // `sh -c` script: the project of folder $1, a queue's if it has one ($2 is CONFIG). The first
@@ -482,7 +483,6 @@ function resolverOf(task, tasks) {
   return tasks.find((x) => x.resolves === task.id && x.status !== "dropped") ?? null;
 }
 const FAIL = "FAIL-"; // aq names a failed worker's tab FAIL-<id>
-const FILE_LABELS = { card: "Card", result: "Result", review: "Review", verify: "Finding check", verification: "Acceptance", analysis: "Analysis" };
 
 function findNode(node, id) {
   if (node?.id === id) return node;
@@ -608,6 +608,12 @@ const LEVEL_RANK = { ok: 0, warn: 1, critical: 2 };
 
 export default class Queue extends View {
   init(_props, cx) {
+    // The layout's `note-reader` block, or the reader's window: this copy only shows notes.
+    if (props()?.view === "reader") {
+      this.reader = new NoteReader();
+      this.reader.init(cx);
+      return;
+    }
     try { this.mode = localStorage.getItem("queue.mode") === "all" ? "all" : "here"; } catch { this.mode = "here"; }
     this.here = null; // the project you're in (a main checkout or a worktree), or null
     this.hereFrom = null;
@@ -623,6 +629,8 @@ export default class Queue extends View {
     this.graphs = {}; // folder -> { all, data: aq report graph --json } or { all, error }
     this.graphSeq = 0; // a newer read makes an older one's answer stale
     this.open = null; // "folder|id" of the opened row
+    this.lastFocus = null; // the terminal or Chat pane last focused (focusSource)
+    this.noteWindow = null; // the note reader's window, in a layout without a reader block
     this.scroll = ScrollHandle.new(); // the list's or the graph's scroll area
     this.search = InputState.new({ placeholder: "Search id or title" }); // the graph's search (decision 217)
     this.searchAt = null; // "folder|id" of the match the view is at
@@ -706,6 +714,10 @@ export default class Queue extends View {
   // queue, else the main checkout. A space on another computer: findThere.
   findHere(cx) {
     const f = focused(), s = spaces().find((x) => x.active);
+    this.lastFocus = focusSource(f) ?? this.lastFocus;
+    // The keyboard in the note reader is no terminal's: keep the project of the one it came from.
+    const note = openNoteState();
+    if (note && !focusSource(f) && s?.tabs.some((tab) => tab.active && tab.id === note.prior?.tab)) return;
     const held = this.ask?.designSource ?? this.designPress?.source;
     const cwd = this.designSource(f)?.cwd ||
       (!f?.pane && !f?.terminal && s?.tabs.some((tab) => tab.active && tab.id === held?.tab) ? held.cwd : f?.cwd);
@@ -887,6 +899,7 @@ export default class Queue extends View {
     }));
     if (version !== this.hereVersion) return;
     this.projects = next;
+    refreshNoteTabs(next);
     this.prunePicked();
     this.syncMaxHours();
     cx.notify();
@@ -1186,6 +1199,7 @@ export default class Queue extends View {
   // file) and delete the temp folders on other machines; an expired grant is
   // cleaned by aq itself.
   async close() {
+    if (this.reader) return this.reader.release();
     const grants = [...this.grants.values()];
     this.grants.clear();
     await Promise.all(grants.map((g) => aqAt(g.route, g.folder, [], ["admin", "--end-token", "--token-file", g.file], { timeout: 5000 }).catch(() => null)));
@@ -1415,14 +1429,11 @@ export default class Queue extends View {
     });
   }
 
-  // A note file in Obsidian (obsidian://open?path=<absolute path>), else the
-  // system's viewer on the file itself. The URL is one argument of exec, no shell.
-  openInObsidian(path) {
-    const url = `obsidian://open?path=${encodeURIComponent(path)}`;
-    const ok = (r) => r?.code === 0;
-    const viewer = () => exec("open", [path]).catch(() => exec("xdg-open", [path]).catch(() => null));
-    const linux = () => exec("xdg-open", [url]).then((r) => { if (!ok(r)) return viewer(); }, viewer);
-    exec("open", [url]).then((r) => { if (!ok(r)) return linux(); }, linux);
+  // One of a task's notes in the note reader (`kind`: its key in `task.files`).
+  openNote(folder, task, kind, cx) {
+    this.noteWindow = showNote({ folder, project: this.name(folder), task, label: shownId(task), kind,
+      focus: focusSource(focused()), lastFocus: this.lastFocus }, this.noteWindow);
+    cx.notify();
   }
 
   // The agent's terminal, or the failed worker's FAIL-<id> tab.
@@ -1451,6 +1462,7 @@ export default class Queue extends View {
   name(folder) { return (shared("projects.names") ?? {})[folder] || folder.split("/").pop(); }
 
   render(cx) {
+    if (this.reader) return this.reader.render(cx);
     const t = theme();
     const hereP = this.here ? this.projects[this.here] : null;
     const showHere = this.mode === "here" && Boolean(this.here);
@@ -1492,7 +1504,10 @@ export default class Queue extends View {
       .border_color(on ? t.accent : t.muted).text_size(10).text_color(t.background).when(on, (el) => el.bg(t.accent))
       .on_click((_e, cx) => { cx.stop_propagation(); fn(cx); cx.notify(); }).child(on ? "✓" : "");
     const link = (id, label, fn) => div().id(id).px(5).py(1).rounded(4).cursor_pointer().text_size(11.5).text_color(t.accent)
-      .hover((s) => s.bg(t.hover)).on_click((_e, cx) => { cx.stop_propagation(); fn(); }).child(label);
+      .hover((s) => s.bg(t.hover)).on_click((_e, cx) => { cx.stop_propagation(); fn(cx); }).child(label);
+    // A link to a note: the press is seen before the click takes the keyboard off the terminal.
+    const noteLink = (id, label, folder, task, kind) => link(id, label, (cx) => this.openNote(folder, task, kind, cx))
+      .on_mouse_down("left", () => { this.lastFocus = focusSource(focused()) ?? this.lastFocus; });
     // An on/off switch of the header: green when on, muted when off (ansi3 while it asks for a second click).
     const toggle = (id, key, on, fn, armed) => button(id, `${key}: ${on ? "on" : "off"}`, fn, armed ? t.ansi3 : on ? t.ansi2 : t.muted);
     const dot = () => div().flex_none().size(6).rounded(3).bg(t.ansi2); // at work now
@@ -1588,7 +1603,6 @@ export default class Queue extends View {
       const conflict = Boolean(task.merge_conflict) && !isOver(task);
       const conflictFiles = Array.isArray(task.conflict_files) ? task.conflict_files : [];
       const resolver = conflict ? resolverOf(task, tasks) : null;
-      const resolverCard = resolver?.files?.card;
       const facts = taskFacts(task);
       if (task.waiting?.length) facts.push(["Waits for", task.waiting.join(", ")]);
       if (task.resolves) facts.push(["Resolves", task.resolves]);
@@ -1617,11 +1631,11 @@ export default class Queue extends View {
             .children(conflictFiles.map((f, i) => div().id(`cf-${key}-${i}`).pl(8).truncate().text_color(t.muted).child(String(f))))))
           .when(Boolean(resolver), (el) => el.child(h_flex().flex_wrap().gap(4).items_center().text_size(11.5).text_color(t.muted)
             .child(div().child("Resolve card"))
-            .child(resolverCard
-              ? link(`resolver-${key}`, `${resolver.id}${resolver.status ? ` (${resolver.status})` : ""}`, () => this.openInObsidian(resolverCard))
+            .child(resolver?.files?.card
+              ? noteLink(`resolver-${key}`, `${resolver.id}${resolver.status ? ` (${resolver.status})` : ""}`, r.folder, resolver, "card")
               : div().text_color(t.foreground).child(`${resolver.id}${resolver.status ? ` (${resolver.status})` : ""}`))))
           .when(files.length > 0, (el) => el.child(h_flex().flex_wrap().gap(2)
-            .children(files.map(([k, path]) => link(`file-${key}-${k}`, FILE_LABELS[k] ?? k, () => this.openInObsidian(path))))))
+            .children(files.map(([k]) => noteLink(`file-${key}-${k}`, FILE_LABELS[k] ?? k, r.folder, task, k)))))
           .when(links.length > 0 || Boolean(fail) || Boolean(cardReviewer), (el) => el.child(h_flex().flex_wrap().gap(2)
             .when(Boolean(cardReviewer), (el) => el.child(link(`card-reviewer-${key}`, `Go to card reviewer (${cardReviewer})`, () => this.goTerminal(cardReviewer))))
             .children(links.map((agent) =>

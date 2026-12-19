@@ -73,7 +73,7 @@ const host = {
   "gpui-base": {
     v_flex: element, h_flex: element,
     InputState: { new: () => ({ on() {}, set_masked() {}, set_value() {}, value: () => "" }) },
-    Input: { new: element }, ScrollHandle: { new: () => ({}) },
+    Input: { new: element }, ScrollHandle: { new: () => ({}) }, TextView: {},
   },
   herdr: {
     appHome: () => "/fixture",
@@ -105,6 +105,7 @@ const host = {
     writeTextFile: async () => assert.fail("Registration must use the command path"),
     watchFolder: () => Object.assign(never, { cancel() {} }),
     run() {}, notify() {}, layout() {}, pickFolder() {},
+    props() {}, setShared() {}, openOverlay() {}, closeOverlay() {},
     home: () => "/fixture",
     shared: () => undefined,
     focused: () => ({ ...selected, cwd: selected.folder }),

@@ -136,6 +136,20 @@
               "active": "main"
             },
             {
+              "id": "note-reader",
+              "type": "block",
+              "content": {
+                "mod": "over9k-queue",
+                "props": {
+                  "view": "reader"
+                }
+              },
+              "size": {
+                "weight": 1
+              },
+              "hidden": true
+            },
+            {
               "id": "panel",
               "type": "column",
               "children": [
