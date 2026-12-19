@@ -1175,8 +1175,11 @@ export default class Queue extends View {
     if (key) this.busy.add(key);
     cx.spawn(async (cx) => {
       const r = await aqUser(folder, tokenFile, args, { timeout: 60000 }).catch((e) => ({ code: -1, stderr: String(e) }));
-      if (key) this.busy.delete(key);
-      if (key && version !== this.hereVersion) return cx.notify();
+      if (key) {
+        this.busy.delete(key);
+        if (r?.code === 0 && this.here === folder) this.reload();
+        if (r?.code === 0 || version !== this.hereVersion) return cx.notify();
+      }
       if (r?.code !== 0) {
         this.headerMsg = errText(r, `aq ${args.slice(0, 2).join(" ")} failed`); this.headerAt = at;
       }
