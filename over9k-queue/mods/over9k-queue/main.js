@@ -1388,7 +1388,7 @@ export default class Queue extends View {
       if (task.set_review_round) facts.push(["Card review",
         [`round ${task.set_review_round}`, task.set_review_state].filter(Boolean).join(" · ")]);
 
-      const set = r.inSet ? null : setOf(this.projects[r.folder]?.data, task);
+      const set = setOf(this.projects[r.folder]?.data, task);
       const cardReviewer = task.set_review_terminal;
       const links = agents.filter((a) => !set?.agents?.some((session) =>
         session.agent === a.field && session.terminal === a.terminal));
@@ -1402,7 +1402,7 @@ export default class Queue extends View {
             .children(facts.map(([label, value]) => h_flex().gap(6).items_start()
               .child(div().flex_none().w(68).text_color(t.dim).child(label))
               .child(div().flex_1().min_w(0).whitespace_normal().text_color(label === "Held" ? t.ansi3 : t.muted).child(value))))))
-          .when(Boolean(set), (el) => el.child(set.stages ? stagedSet(set, key, []) : v_flex().gap(1)
+          .when(Boolean(set) && !r.inSet, (el) => el.child(set.stages ? stagedSet(set, key, []) : v_flex().gap(1)
             .child(div().text_size(11).text_color(t.muted).child(["Task set", set.id, "·", set.state, set.machine ? `· ${set.machine}` : ""].join(" ").trim()))
             .child(setBody(set, key))))
           .when(conflict && conflictFiles.length > 0, (el) => el.child(v_flex().gap(1).text_size(11).text_color(t.ansi1)
