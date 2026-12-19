@@ -63,6 +63,16 @@ a 10px radius. Colours are theme names.
     with no goal; with one, **Edit**, **Resume** (only while paused) and **Cancel
     goal**, which takes a second click. Set and Edit open a small form: the goal
     text, "Remind every [30] min", **Save** and **Cancel**.
+- **Questions**, under the header and above the notices, only when `aq status --json`
+  gives `questions` with items (decisions 301 and 302): one box, `ansi3` border while
+  one is open, headed "Questions for you, open: N". Each open question: its id,
+  its state as a badge (Pending `ansi3`, Addressing `ansi4`), its role and task,
+  the message as plain text, "reply in terminal <address>", "its work ended" or
+  "worker replaced" when so, and why it was not continued. **Address** (on a
+  Pending one) goes to that terminal and runs `aq queue ask-user --address <id>`;
+  on an Addressing one the button is **Go to terminal**. A click answers and
+  approves nothing. "Resolved N" shows the resolved ones. A command's error stands
+  under its question. The box scrolls past 240px.
 - **Notices**, under the header, in one box with a 1px border of the most urgent
   one's colour, the most urgent first: an `aq` of another version, a jammed queue,
   a failed merge test, slots that are not set up (each slot, why, and the command

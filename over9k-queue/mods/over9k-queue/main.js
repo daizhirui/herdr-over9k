@@ -62,7 +62,10 @@
 //    reminded and when it last was, or "not set". Its buttons, as on the web page: Set with none;
 //    Edit, Resume (while paused) and Cancel goal (a second click confirms) with one. Set and Edit open
 //    a form for the text and the interval in minutes (1 to 1440). They run `aq queue goal`.
-// 6. The notices, in one box, the most urgent first; more than one fold into one line that a click
+// 6. What workers asked the user (decisions 301 and 302: `questions` of `aq status --json`), in one box: each question
+//    with its state, role and task, message and the terminal to answer in. Address goes to that terminal and runs
+//    `aq queue ask-user --address <id>`, which marks it and nothing else; only the worker resolves it. Resolved ones
+//    show on a click. Then the notices, in one box, the most urgent first; more than one fold into one line that a click
 //    opens (kept while the panel runs). A panel of another version than aq (decision 196: `cli` of a
 //    shown project's `aq status --json` is not CLI, and the box says which side is out of date; no
 //    `cli`: aq is; the buttons stay usable), a jammed queue (decision 194: `jam` is not null; for how
@@ -662,6 +665,7 @@ export default class Queue extends View {
     this.headerMsg = null; // a header command's error output
     this.headerAt = "switch"; // the header line it is under: "switch", "hours", "messages" or "goal"
     this.noticesOpen = false; // more than one notice: unfolded
+    this.answeredOpen = false; // the resolved questions show
     this.openKinds = new Set(); // `${folder}|${kind}`: the kinds of waiting message whose texts show
     this.grants = new Map(); // machine ("" for this one) -> { file, expires, folder, route }: this process's token file there (aq's grants are not per project)
     this.remoteDirs = new Map(); // private temp folders on other machines: dir -> { on, deleteAt }
@@ -1448,6 +1452,21 @@ export default class Queue extends View {
     run("tab.select", { id: p.tab });
     run("pane.focus", { pane: p.pane });
   }
+  // Address (decision 302): go to the asking agent's terminal and mark the question. It answers nothing and needs no
+  // admin grant; only the worker resolves it.
+  addressQuestion(folder, question, cx) {
+    this.goTerminal(question.terminal);
+    const key = `${folder}|question-${question.id}`;
+    if (question.state !== "pending" || this.busy.has(key)) return;
+    this.busy.add(key);
+    delete this.errors[key];
+    cx.spawn(async (cx) => {
+      const r = await aq(folder, ["queue", "ask-user", "--address", question.id], { timeout: 30000 }).catch((e) => ({ code: -1, stderr: String(e) }));
+      this.busy.delete(key);
+      if (r?.code !== 0) this.errors[key] = errText(r, "aq queue ask-user failed");
+      await this.load(cx);
+    });
+  }
   failTab(id) {
     for (const s of spaces()) {
       const tab = (s.tabs ?? []).find((x) => x.name === `${FAIL}${id}`);
@@ -2104,6 +2123,39 @@ export default class Queue extends View {
         .when(open, (el) => el.child(v_flex().id("notices-body").flex_none().max_h(240).overflow_y_scroll().gap(3).children(notices.map((n) => n.body))));
     };
 
+    // What workers asked the user (decisions 301 and 302), over the notices. The answer is given in the terminal named;
+    // the message is plain text. An older aq sends no `questions`.
+    const questionStates = { pending: ["Pending", t.ansi3], addressing: ["Addressing", t.ansi4], resolved: ["Resolved", t.dim] };
+    const questionRow = ([f, q]) => {
+      const key = `${f}|question-${q.id}`, open = q.state !== "resolved", [word, color] = questionStates[q.state] ?? [q.state, t.muted];
+      const what = this.busy.has(key) ? "Running…" : q.state === "pending" ? "Address" : "Go to terminal";
+      return v_flex().id(key).flex_none().px(10).py(5).gap(2).rounded(6).text_size(11.5).line_height("16px")
+        .child(h_flex().flex_wrap().gap(6).items_center()
+          .child(div().flex_none().font_semibold().child(`${named(f)}${q.id}`))
+          .child(badge(word, color))
+          .child(div().text_color(t.dim).child([q.role, q.task, q.assignment].filter(Boolean).join(" ")))
+          .when(!q.current, (el) => el.child(div().text_color(t.dim).child("its work ended")))
+          .when(open && q.worker_gone, (el) => el.child(badge("worker replaced", t.ansi3)))
+          .child(div().flex_1())
+          .when(open, (el) => el.child(button(`address-${f}|${q.id}`, what, (cx) => this.addressQuestion(f, q, cx), t.accent))))
+        .child(div().whitespace_normal().child(q.message))
+        .when(open, (el) => el.child(div().text_color(t.muted).whitespace_normal().child(`reply in terminal ${q.terminal}`)))
+        .when(open && Boolean(q.problem), (el) => el.child(div().text_color(t.ansi3).whitespace_normal().child(q.problem)))
+        .when(Boolean(this.errors[key]), (el) => el.child(div().text_color(t.ansi1).whitespace_normal().child(this.errors[key])));
+    };
+    const asked = shownFolders.flatMap((f) => (this.projects[f]?.data?.questions?.items ?? []).map((q) => [f, q]));
+    const questionsBox = () => {
+      const open = asked.filter(([, q]) => q.state !== "resolved"), done = asked.filter(([, q]) => q.state === "resolved");
+      const waiting = shownFolders.reduce((n, f) => n + (this.projects[f]?.data?.questions?.outstanding ?? 0), 0);
+      return v_flex().id("questions").flex_none().mx(8).mt(8).p(2).gap(3).rounded(8).border_1().border_color(waiting ? t.ansi3 : t.border)
+        .child(h_flex().id("questions-head").flex_none().gap(6).px(8).py(3).items_center().text_size(11.5)
+          .child(div().flex_1().child(`Questions for you, open: ${waiting}`))
+          .when(done.length > 0, (el) => el.child(button("questions-done", `Resolved ${done.length}`, () => { this.answeredOpen = !this.answeredOpen; },
+            this.answeredOpen ? t.accent : undefined))))
+        .child(v_flex().id("questions-body").flex_none().max_h(240).overflow_y_scroll().gap(3)
+          .children([...open, ...(this.answeredOpen ? done : [])].map(questionRow)));
+    };
+
     // The queue's goal with its buttons, as on the web page (decision 243); `line` is `goalLine` of it, null with none.
     const goalBlock = (folder, goal, line) => {
       const editing = this.goalForm?.folder === folder;
@@ -2287,7 +2339,8 @@ export default class Queue extends View {
         .children(under(null))
         .when(Boolean(headP), (el) => el.child(goalBlock(this.here, headP.goal, goal)))
         .children(under("goal")))
-      // 6: the notices.
+      // 6: the workers' questions, then the notices.
+      .when(asked.length > 0, (el) => el.child(questionsBox()))
       .when(notices.length > 0, (el) => el.child(noticesBox()))
       .child(h_flex().flex_wrap().min_h(30).gap(2).px(8).pt(5).items_center().text_size(11.5)
         .when(Boolean(this.here), (el) => el.child(tab("here", this.name(this.here), showHere, () => this.setMode("here"))))
