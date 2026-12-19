@@ -620,6 +620,7 @@ export default class Queue extends View {
   // The project you're in changes. The last one is kept (also over a restart) for findThere.
   setHere(here, cx) {
     if (here === this.here) return;
+    if (this.ask?.designSource) this.closePassword();
     this.autoImplArmed = false;
     this.autoDecideArmed = false;
     this.goalArmed = false;
@@ -947,7 +948,7 @@ export default class Queue extends View {
     this.passwordMsg = null;
     this.password.set_value("");
     this.password.focus();
-    cx.timer.after(50, () => this.password.focus()); // the box is drawn after this frame
+    cx.timer.after(50, () => { if (this.ask?.id === id) this.password.focus(); }); // the box is drawn after this frame
     // No input for a minute: close the box, clear what was typed, run nothing.
     // Typing moves the deadline (`typed`).
     const check = (cx) => {
