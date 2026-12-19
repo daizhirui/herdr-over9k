@@ -271,9 +271,9 @@ const agentLabel = (a) => {
 };
 const sessionText = (a) => `${SESSION_NAMES[a.agent] ?? a.agent} ${agentLabel(a)}${a.kept ? " (kept)" : ""}`;
 function testProgress(progress) {
-  const parts = [`${progress.completed}/${progress.total} cases`,
+  const parts = [progress.completed != null && progress.total != null && `${progress.completed}/${progress.total} cases`,
     progress.percent != null && `${Math.round(progress.percent)}%`,
-    `${Math.round(progress.elapsed_seconds)}s elapsed`,
+    progress.elapsed_seconds != null && `${Math.round(progress.elapsed_seconds)}s elapsed`,
     progress.remaining_seconds != null && `${Math.round(progress.remaining_seconds)}s remaining`];
   return v_flex().text_size(10.5)
     .child(div().whitespace_normal().child(parts.filter(Boolean).join(" · ")))
