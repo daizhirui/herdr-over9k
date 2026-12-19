@@ -124,7 +124,7 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, ScrollHandle } from "gpui-base";
 import { theme, appHome, readTextFile, writeTextFile, watchFolder, run, notify, hc, layout, checking } from "herdr";
 // Folders in one form on Windows (paths.js; over9k's, copied).
-import { exec, home, spaces, panes, focused, shared, fix } from "./paths.js";
+import { exec, home, spaces, panes, terminals, focused, shared, fix } from "./paths.js";
 
 const CONFIG = ".aq_config/00-queue.user.toml"; // a project with a queue has this; never parsed here
 // `sh -c` script: the project of folder $1, a queue's if it has one ($2 is CONFIG). The first
@@ -144,6 +144,7 @@ const viaShell = (name) => `exec "\${SHELL:-/bin/sh}" -c '${name} "$@"' ${name} 
 const AQ = viaShell("aq");
 const DISK_WATCH = viaShell("disk_watch");
 const CLI = 3; // the version of aq's commands this panel is written for (`cli` of `aq status --json`, decision 196)
+const DESIGN_TERMINAL = "design-terminal";
 const USAGE_TIMEOUT = 300000; // `--usage` runs du over the agent folders
 const PASSWORD_TIMEOUT = 60000; // the password box closes after this long with no input (decision 70)
 const ROLE_SINCE = "24h"; // the "Last 24 hours" switch of the usage by role
@@ -501,6 +502,9 @@ export default class Queue extends View {
     try { this.mode = localStorage.getItem("queue.mode") === "all" ? "all" : "here"; } catch { this.mode = "here"; }
     this.here = null; // the project you're in (a main checkout or a worktree), or null
     this.hereFrom = null;
+    this.hereLookup = null; // the pending local folder lookup
+    this.hereVersion = 0; // changes when a different project takes the header
+    this.designPress = null; // source of the current set_design_terminal click
     this.session = null; // the active space on another computer: { machine, matched: a slot has its folder }
     this.openedFor = null; // "machine|project|set" of the set last opened for such a space
     this.scrollTo = null; // that set, for the next frame to scroll to: { list: key, graph: key }
@@ -526,6 +530,7 @@ export default class Queue extends View {
     this.footerOpen = false;
     this.roleOpen = false; // the usage-by-role block is open
     this.roleRecent = false; // its "Last 24 hours" switch
+    this.roleScroll = ScrollHandle.new();
     this.roleUsage = null; // aq report usage --by-role --json: { folder, since, data } or { folder, since, error }
     this.roleSeq = 0; // a newer read makes an older one's answer stale
     this.cardsOpen = false; // the cards-per-day block is open
@@ -574,11 +579,11 @@ export default class Queue extends View {
     // Refresh whenever a task, result or review file changes (and every 30s).
     cx.spawn(async (cx) => {
       for (;;) {
+        const kicked = new Promise((ok) => { this.kick = ok; });
         await this.load(cx);
         if (checking()) return;
         const dirs = this.notesDirs();
         const watches = dirs.flatMap((n) => ["tasks", "results", "review"].map((d) => watchFolder(`${n}/${d}`)));
-        const kicked = new Promise((ok) => { this.kick = ok; });
         // A folder that isn't there yet can't be watched: the others (and the 30s) still are.
         await Promise.race([...watches.map((w) => w.catch(() => new Promise(() => {}))), kicked, cx.sleep(30000)]);
         for (const w of watches) w.cancel();
@@ -591,28 +596,38 @@ export default class Queue extends View {
   // queue, else the main checkout. A space on another computer: findThere.
   findHere(cx) {
     const f = focused(), s = spaces().find((x) => x.active);
-    if (s?.machine) return this.findThere(s.machine, (f?.cwd || s.folder || "").replace(/\/+$/, ""), cx);
+    const held = this.ask?.designSource ?? this.designPress?.source;
+    const cwd = this.designSource(f)?.cwd ||
+      (!f?.pane && !f?.terminal && s?.tabs.some((tab) => tab.active && tab.id === held?.tab) ? held.cwd : f?.cwd);
+    if (s?.machine) return this.findThere(s.machine, (cwd || s.folder || "").replace(/\/+$/, ""), cx);
     if (this.session) { this.session = null; this.openedFor = null; this.scrollTo = null; this.hereFrom = null; cx.notify(); }
-    const from = (f?.cwd || s?.folder || home()).replace(/\/+$/, "");
+    const from = (cwd || s?.folder || home()).replace(/\/+$/, "");
     if (from === this.hereFrom) { if (this.here) cx.notify(); return; } // redraw: the "Ns ago" grows
     this.hereFrom = from;
+    const lookup = {};
+    this.hereLookup = lookup;
+    cx.notify();
     cx.spawn(async (cx) => {
       const r = await exec("sh", ["-c", HERE, "sh", from, CONFIG]).catch(() => null);
-      if (this.hereFrom !== from) return;
+      if (this.hereLookup !== lookup) return;
+      this.hereLookup = null;
       const here = fix((r?.stdout ?? "").trim() || from).replace(/\/+$/, "") || null;
       this.setHere(here === home() ? null : here, cx);
+      cx.notify();
     });
   }
 
   // The project you're in changes. The last one is kept (also over a restart) for findThere.
   setHere(here, cx) {
     if (here === this.here) return;
+    if (this.ask?.designSource) this.closePassword();
     this.autoImplArmed = false;
     this.autoDecideArmed = false;
     this.goalArmed = false;
     this.goalForm = null;
     this.headerMsg = null;
     this.here = here;
+    this.hereVersion++;
     if (here) try { localStorage.setItem("queue.here", here); } catch {}
     this.reload();
     cx.notify();
@@ -623,6 +638,7 @@ export default class Queue extends View {
   // starts and change; a set is opened once, so what you do in the panel afterwards stays.
   findThere(machine, folder, cx) {
     this.hereFrom = null; // a local folder's lookup that still runs is dropped
+    this.hereLookup = null;
     const match = sessionMatch(Object.entries(this.projects), machine, folder);
     this.session = { machine, matched: Boolean(match) };
     if (match) {
@@ -635,6 +651,64 @@ export default class Queue extends View {
       if (last) this.setHere(last, cx);
     }
     cx.notify();
+  }
+
+  // Chat leaves its backing terminal in the tab and publishes its address in shared state.
+  designSource(focus) {
+    if (!focus) return null;
+    const { pane, tab } = focus;
+    const all = panes();
+    const source = pane ? all.find((p) => p.pane === pane && p.tab === tab) : null;
+    if (pane && !source) return null;
+    const chat = source?.mod === "over9k-chat";
+    const address = chat ? shared("over9k-chat.panes")?.[pane] : focus.shown || focus.terminal;
+    const cwd = chat ? all.find((p) => p.tab === tab && p.terminal === address)?.cwd : focus.cwd;
+    return address && cwd ? { pane, tab, address, cwd: cwd.replace(/\/+$/, "") } : null;
+  }
+
+  designTarget(source, folder) {
+    if (!source || !folder || folder !== this.here) return null;
+    const space = spaces().find((s) => s.active);
+    if (!space?.tabs.some((tab) => tab.active && tab.id === source.tab)) return null;
+    const terminal = terminals().find((t) => t.address === source.address);
+    if (terminal?.state !== "live") return null;
+    const all = panes(), pane = all.find((p) => p.pane === source.pane && p.tab === source.tab);
+    if (source.pane && !pane) return null;
+    if (pane?.mod === "over9k-chat" && shared("over9k-chat.panes")?.[pane.pane] !== source.address) return null;
+    const backing = all.find((p) => p.tab === source.tab && p.terminal === source.address);
+    if (pane?.mod === "over9k-chat" && !backing) return null;
+    const cwd = backing?.cwd || terminal.cwd;
+    if (!cwd || cwd.replace(/\/+$/, "") !== source.cwd) return null;
+    if (space.machine) {
+      if (!source.address.startsWith(`${space.machine}/`) ||
+          sessionMatch(Object.entries(this.projects), space.machine, source.cwd)?.project !== folder) return null;
+    } else if (source.address.includes("/") || this.session || this.hereLookup || this.hereFrom !== source.cwd) return null;
+    return source;
+  }
+
+  sameDesignSource(a, b) {
+    return a?.pane === b.pane && a?.tab === b.tab && a?.address === b.address && a?.cwd === b.cwd;
+  }
+
+  designSupported(folder) {
+    return Object.hasOwn(this.projects[folder]?.data?.project ?? {}, "design_terminal");
+  }
+
+  registerDesignTerminal(folder, source, cx) {
+    const version = this.hereVersion;
+    const key = `${folder}|${DESIGN_TERMINAL}`;
+    this.guard(folder, (cx) => {
+      if (version !== this.hereVersion || this.busy.has(key)) return;
+      const focus = focused();
+      if (!this.designSupported(folder) || ((focus?.pane || focus?.terminal) && !this.sameDesignSource(this.designSource(focus), source)) ||
+          !this.designTarget(source, folder)) {
+        this.headerMsg = "The design terminal target changed. Select its pane and try again.";
+        this.headerAt = "messages";
+        return cx.notify();
+      }
+      this.runOption(folder, ["queue", DESIGN_TERMINAL, source.address], cx, "messages", key);
+    }, cx, "messages");
+    if (this.ask?.folder === folder && this.ask.at === "messages") this.ask.designSource = source;
   }
 
   // A set with more than one card shows with its cards: scroll to it. A set of one card has no
@@ -681,6 +755,7 @@ export default class Queue extends View {
   }
 
   async load(cx) {
+    const version = this.hereVersion;
     const next = {};
     const folders = this.folders();
     const read = (path) => readTextFile(path).catch(() => null);
@@ -698,6 +773,7 @@ export default class Queue extends View {
       const herdr = Object.fromEntries(Object.entries(configs[i]?.machines ?? {}).filter(([, m]) => m?.herdr).map(([name, m]) => [name, m.herdr]));
       next[folder] = data ? { queue: true, data, herdr, checkedAt: Date.now() } : { queue: true, error: errText(r, "aq status failed") };
     }));
+    if (version !== this.hereVersion) return;
     this.projects = next;
     this.prunePicked();
     this.syncMaxHours();
@@ -874,7 +950,7 @@ export default class Queue extends View {
     this.passwordMsg = null;
     this.password.set_value("");
     this.password.focus();
-    cx.timer.after(50, () => this.password.focus()); // the box is drawn after this frame
+    cx.timer.after(50, () => { if (this.ask?.id === id) this.password.focus(); }); // the box is drawn after this frame
     // No input for a minute: close the box, clear what was typed, run nothing.
     // Typing moves the deadline (`typed`).
     const check = (cx) => {
@@ -1089,15 +1165,24 @@ export default class Queue extends View {
   setOption(folder, args, cx, at = "switch") {
     this.guard(folder, (cx) => this.runOption(folder, args, cx, at), cx, at);
   }
-  runOption(folder, args, cx, at = "switch") {
+  runOption(folder, args, cx, at = "switch", key = null) {
     this.autoImplArmed = false;
     this.autoDecideArmed = false;
     this.goalArmed = false;
     this.headerMsg = null;
     const tokenFile = this.grantOf(folder).file;
+    const version = this.hereVersion;
+    if (key) this.busy.add(key);
     cx.spawn(async (cx) => {
       const r = await aqUser(folder, tokenFile, args, { timeout: 60000 }).catch((e) => ({ code: -1, stderr: String(e) }));
-      if (r?.code !== 0) { this.headerMsg = errText(r, `aq ${args.slice(0, 2).join(" ")} failed`); this.headerAt = at; }
+      if (key) {
+        this.busy.delete(key);
+        if (r?.code === 0 && this.here === folder) this.reload();
+        if (r?.code === 0 || version !== this.hereVersion) return cx.notify();
+      }
+      if (r?.code !== 0) {
+        this.headerMsg = errText(r, `aq ${args.slice(0, 2).join(" ")} failed`); this.headerAt = at;
+      }
       await this.load(cx);
     });
     cx.notify();
@@ -1742,8 +1827,8 @@ export default class Queue extends View {
     const roleBlock = () => {
       const ru = this.roleUsage, data = ru?.data, roles = roleRows(data);
       const open = this.roleOpen;
-      return v_flex().flex_none().px(10).py(6).gap(4).border_t(1).border_color(t.border)
-        .child(h_flex().id("role-head").gap(6).items_center().cursor_pointer()
+      return v_flex().flex_initial().min_h(0).px(10).py(6).gap(4).border_t(1).border_color(t.border)
+        .child(h_flex().id("role-head").flex_none().gap(6).items_center().cursor_pointer()
           .on_click((_e, cx) => {
             this.roleOpen = !this.roleOpen;
             if (this.roleOpen) cx.spawn(async (cx) => this.loadRoleUsage(cx));
@@ -1754,23 +1839,26 @@ export default class Queue extends View {
           .when(open, (el) => el.child(button("role-recent", "Last 24 hours", (cx) => {
             this.roleRecent = !this.roleRecent;
             this.roleUsage = null;
+            this.roleScroll.scroll_to_item(0);
             cx.spawn(async (cx) => this.loadRoleUsage(cx));
           }, this.roleRecent ? t.accent : null))))
         .when(open && Boolean(ru?.error), (el) => el.child(div().text_size(11).text_color(t.ansi1).whitespace_normal().child(ru.error)))
         .when(open && !ru, (el) => el.child(div().text_size(11).text_color(t.dim).child("Loading…")))
         .when(open && Boolean(data) && roles.length === 0, (el) => el.child(div().text_size(11).text_color(t.dim).child("No sessions")))
-        .when(open && roles.length > 0, (el) => el.child(v_flex().id("role-body").max_h(260).overflow_y_scrollbar().gap(3)
-          .children(roles.map((r) => v_flex().id(`role-${r.role}`).gap(1)
-            .child(h_flex().id(`role-row-${r.role}`).gap(6).text_size(11.5)
+        // Only the viewport shrinks. Its children keep their full height and overflow it.
+        .when(open && roles.length > 0, (el) => el.child(v_flex().id("role-body").flex_initial().min_h(0).max_h(260)
+          .overflow_y_scrollbar().track_scroll(this.roleScroll).gap(3)
+          .children(roles.map((r) => v_flex().id(`role-${r.role}`).flex_none().gap(1)
+            .child(h_flex().id(`role-row-${r.role}`).flex_none().gap(6).text_size(11.5)
               .when(Boolean(r.tip), (el) => el.tooltip(r.tip))
               .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(r.name))
               .child(div().flex_none().text_color(t.dim).child(r.output))
               .when(r.cost !== null, (el) => el.child(div().flex_none().text_color(t.muted).child(r.cost)))
               .child(div().flex_none().w(44).text_color(t.accent).child(r.percent)))
-            .children(r.models.map((m) => div().id(`role-${r.role}-${m.model}`).pl(12).truncate().text_size(10.5).text_color(t.dim)
+            .children(r.models.map((m) => div().id(`role-${r.role}-${m.model}`).flex_none().pl(12).truncate().text_size(10.5).text_color(t.dim)
               .tooltip(m.tip)
               .child(m.line)))))))
-        .when(open && roles.some((r) => r.cost !== null), (el) => el.child(div().text_size(10.5).text_color(t.dim).child("Costs are at list price")));
+        .when(open && roles.some((r) => r.cost !== null), (el) => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child("Costs are at list price")));
     };
 
     // The notices (version, jam, slot setup, merge tests): { rank, key, short (its part of the folded
@@ -1870,10 +1958,42 @@ export default class Queue extends View {
         ? button(`messages-${action}`, label, (cx) => this.setOption(folder, messageArgs(action), cx, "messages"), color)
         : div().id(`messages-${action}`).h(22).px(8).flex_none().flex().items_center().rounded(5).border_1()
           .border_color(t.border).text_size(11.5).text_color(t.dim).child(label));
-      const opened = msgs.kinds.filter(([kind]) => isOpen(kind));
+      const opened = msgs?.kinds.filter(([kind]) => isOpen(kind)) ?? [];
+      const supported = this.designSupported(folder);
+      const focus = focused();
+      const source = focus?.pane || focus?.terminal ? this.designSource(focus) : this.designPress?.source;
+      const target = this.designTarget(source, folder);
+      const busy = this.busy.has(`${folder}|${DESIGN_TERMINAL}`);
+      const enabled = supported && Boolean(target) && !busy && !this.ask;
+      const setDesign = div().id("set-design-terminal").h(22).px(8).flex_none().flex().items_center().rounded(5)
+        .border_1().border_color(t.border).text_color(enabled ? t.foreground : t.dim)
+        .when(enabled, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover))
+          .on_mouse_down("left", (_e, cx) => {
+            cx.stop_propagation();
+            this.designPress = null;
+            const now = this.designTarget(this.designSource(focused()), folder);
+            if (this.sameDesignSource(now, target)) {
+              this.designPress = { folder, source: now };
+            }
+          })
+          .on_click((_e, cx) => {
+            cx.stop_propagation();
+            const press = this.designPress;
+            this.designPress = null;
+            if (press?.folder === folder && this.sameDesignSource(press.source, target) &&
+                !this.ask && !this.busy.has(`${folder}|${DESIGN_TERMINAL}`)) {
+              this.registerDesignTerminal(folder, press.source, cx);
+            }
+            cx.notify();
+          }))
+        .child(`set_design_terminal · ${target?.address ?? "no target"}`);
+      const registered = supported ? this.projects[folder].data.project.design_terminal || "unset" : "unsupported by aq";
       return v_flex().px(14).pb(8).gap(6)
         .child(h_flex().id("messages-line").flex_wrap().gap(4).items_center().text_size(11.5)
-          .child(toggle("auto-messages-toggle", "auto_messages", on, (cx) => this.setOption(folder, messageArgs("auto", on), cx, "messages")))
+          .when(Boolean(msgs), (el) => el.child(toggle("auto-messages-toggle", "auto_messages", on, (cx) => this.setOption(folder, messageArgs("auto", on), cx, "messages"))))
+          .child(setDesign)
+          .child(div().text_size(10.5).text_color(t.dim).child(`registered: ${registered}`))
+          .when(Boolean(msgs), (el) => el
           .child(div().pr(2).text_size(10.5).text_color(t.dim).child(`messages for design ${msgs.count}`))
           .child(div().id("messages-sent").text_size(10.5).text_color(t.dim).child(`sent, awaiting receipt: ${msgs.sent}`))
           .children(msgs.kinds.map(([kind, list]) => tab(`messages-kind-${kind}`, `${kind} ${list.length}`, isOpen(kind), () => {
@@ -1881,7 +2001,7 @@ export default class Queue extends View {
             if (!this.openKinds.delete(key)) this.openKinds.add(key);
           })))
           .child(act("send", "Send", t.accent))
-          .child(act("dismiss", "Dismiss")))
+          .child(act("dismiss", "Dismiss"))))
         .when(opened.length > 0, (el) => el.child(v_flex().id("messages-texts").max_h(160).overflow_y_scrollbar().px(8).py(6).gap(6).rounded(6).bg(t.raised)
           .text_size(11.5).line_height("16px")
           .children(opened.flatMap(([kind, list]) => list.map((m, i) => v_flex().id(`messages-text-${kind}-${m?.id ?? i}`).gap(1)
@@ -1978,7 +2098,7 @@ export default class Queue extends View {
           .when(impl.stopped != null, (el) => el.child(div().id("auto-impl-stopped").w_full().text_color(t.ansi3).whitespace_normal().child(`⚠ stopped: ${impl.stopped}`)))))
         .children(under("hours"))
         // 5: the auto_messages switch and the messages for design.
-        .when(Boolean(msgs), (el) => el.child(messagesBlock(this.here, msgs, Boolean(headP.auto_messages))))
+        .when(Boolean(headP), (el) => el.child(messagesBlock(this.here, msgs, Boolean(headP.auto_messages))))
         .children(under("messages"))
         .children(under(null))
         .when(Boolean(headP), (el) => el.child(goalBlock(this.here, headP.goal, goal)))

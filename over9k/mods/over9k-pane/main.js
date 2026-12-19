@@ -138,7 +138,7 @@ export default class Pane extends View {
       .when(bottom, (el) => el.border_t(1)).when(!bottom, (el) => el.border_b(1)).border_color(t.border).text_size(12)
       .on_click(() => run("pane.focus", { pane }))
       .when(Boolean(pic), (el) => el.child(pic))
-      .child(div().flex_none().truncate().max_w(360).font_medium().text_color(t.foreground).child(name))
+      .child(div().min_w(0).truncate().max_w(360).font_medium().text_color(t.foreground).child(name))
       .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(folder(p.cwd)))
       .when(st === "working", (el) => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))
       .when(st === "blocked", (el) => el.child(div().flex_none().px(6).h(18).flex().items_center().rounded(5).bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).child("Needs you")))
@@ -146,6 +146,8 @@ export default class Pane extends View {
       // Split, zoom, close; on a chat too. Closing a chat closes its session: the
       // chat and its terminal, as close does in the CLI view.
       .child(h_flex().flex_none().items_center()
+        .when(Boolean(terminal), (el) => el.child(div().id(`ph-terminal-${pane}`).flex_none().pr(6)
+          .text_size(11).text_color(t.dim).whitespace_nowrap().child(terminal)))
         .child(this.button(t, `ph-r-${pane}`, "split-right", "pane.split", { direction: "right", pane }))
         .child(this.button(t, `ph-d-${pane}`, "split-down", "pane.split", { direction: "down", pane }))
         .child(this.button(t, `ph-z-${pane}`, me.zoomed ? "unzoom" : "zoom", "pane.zoom", { pane }))
