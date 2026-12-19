@@ -9,11 +9,11 @@
 // (never from text meant for people), read again whenever the notes vault's
 // tasks/, results/ or review/ change (watchFolder), and every 30s.
 // Two tabs: the project you're in (the first of its worktree, its repo's main checkout and
-// the repo's other worktrees that has `.aq_config/00-queue.user.toml`), and All (the sidebar's pinned projects that have one,
+// the repo's other worktrees that has `.aq/00-queue.user.toml`), and All (the sidebar's pinned projects that have one,
 // and the one you're in; each row names its project). In a space on another computer, the one you're
 // in is the project whose set or task has its slot there, with that set opened; none: the last one
 // stays, under "Session on <machine>: showing <project>". The config's values are read
-// from `.aq_config/merged.json`, which aq writes (decision 189); while a project has
+// from `.aq/merged.json`, which aq writes (decision 189); while a project has
 // no merged.json, the panel says its queue has not been started and runs no aq for it.
 // Groups: Needs you, Blocked (with its reason), To review (auto-approved), Ready, one per task set, Set review,
 // In progress, Drafts, Done (folded). A row: id, title, role
@@ -126,7 +126,7 @@ import { theme, appHome, readTextFile, writeTextFile, watchFolder, run, notify, 
 // Folders in one form on Windows (paths.js; over9k's, copied).
 import { exec, home, spaces, panes, terminals, focused, shared, fix } from "./paths.js";
 
-const CONFIG = ".aq_config/00-queue.user.toml"; // a project with a queue has this; never parsed here
+const CONFIG = ".aq/00-queue.user.toml"; // a project with a queue has this; never parsed here
 // `sh -c` script: the project of folder $1, a queue's if it has one ($2 is CONFIG). The first
 // with $2 of: the root of $1's worktree, the main checkout, the repo's other worktrees; with
 // none, the main checkout; outside a git repo, $1.
@@ -136,7 +136,7 @@ const HERE = 't=$(git -C "$1" rev-parse --show-toplevel 2>/dev/null); '
   + 'if [ -z "$m" ]; then echo "$1"; exit; fi; '
   + '{ printf "%s\\n" "$t" "$m"; git -C "$1" worktree list --porcelain 2>/dev/null | sed -n "s/^worktree //p"; } | '
   + '{ while IFS= read -r d; do if [ -n "$d" ] && [ -f "$d/$2" ]; then printf "%s\\n" "$d"; exit; fi; done; printf "%s\\n" "$m"; }';
-const MERGED = ".aq_config/merged.json"; // the merged config, written by aq once the queue has started
+const MERGED = ".aq/merged.json"; // the merged config, written by aq once the queue has started
 // `sh -c` script that runs `name` through the user's shell (exec and `hc exec`
 // start programs without one), so ~/.zshenv's PATH and CLAUDE_CODE_TMPDIR apply.
 // The args follow as separate argv entries ("$@"), never joined into the string.
@@ -271,6 +271,15 @@ const agentLabel = (a) => {
   return details ? `${a.terminal} (${details})` : a.terminal;
 };
 const sessionText = (a) => `${SESSION_NAMES[a.agent] ?? a.agent} ${agentLabel(a)}${a.kept ? " (kept)" : ""}`;
+function testProgress(progress) {
+  const parts = [progress.completed != null && progress.total != null && `${progress.completed}/${progress.total} cases`,
+    progress.percent != null && `${Math.round(progress.percent)}%`,
+    progress.elapsed_seconds != null && `${Math.round(progress.elapsed_seconds)}s elapsed`,
+    progress.remaining_seconds != null && `${Math.round(progress.remaining_seconds)}s remaining`];
+  return v_flex().text_size(10.5)
+    .child(div().whitespace_normal().child(parts.filter(Boolean).join(" · ")))
+    .when(Boolean(progress.current), (el) => el.child(div().truncate().tooltip(progress.current).child(progress.current)));
+}
 const stageText = (s) => (s.round > 1 ? `${s.name} ×${s.round}` : s.name);
 // Line 1 of a set with stages: [name, text], those that are there; the slot as its folder's name.
 function setParts(set) {
@@ -1409,6 +1418,7 @@ export default class Queue extends View {
         .when(Boolean(set.held), (el) => el.child(heldMark(set, key)))
         .children(after))
       .child(h_flex().id(`set-stages-${key}`).flex_wrap().gap(3).items_center().children(set.stages.map((s) => step(key, s))))
+      .children(set.stages.filter((s) => s.progress).map((s) => testProgress(s.progress)))
       .when(set.agents?.length > 0, (el) => el.child(h_flex().flex_wrap().gap(2).children(set.agents.map((a) =>
         link(`session-${key}-${a.agent}`, sessionText(a), () => this.goTerminal(a.terminal))))))
       .when(set.launches?.length > 0, (el) => el.child(v_flex().gap(2).children(set.launches.map((a) =>
@@ -1553,6 +1563,7 @@ export default class Queue extends View {
           .when(this.mode === "all", (el) => el.child(div().flex_none().max_w(90).truncate().text_size(10.5).text_color(t.muted).when(Boolean(r.project?.path), (name) => name.tooltip(r.project.path)).child(this.name(folder)))))
         .when(task.status === "blocked", (el) => el.child(div().id(`why-${key}`).px(8).pb(5).pl(30).text_size(11.5).line_height("16px")
           .text_color(reasonOf(task) ? t.ansi3 : t.dim).whitespace_normal().child(reasonOf(task) || "no reason given")))
+        .when(!r.staged && Boolean(task.merge_test_progress), (el) => el.child(testProgress(task.merge_test_progress)))
         .when(opened, (el) => el.child(detail(r, key)))
         // A command that failed: its error output, under the row.
         .when(Boolean(err), (el) => el.child(div().mx(8).mb(6).px(8).py(5).rounded(6).bg(t.ansi1 + "1f").text_size(11.5)
@@ -1907,6 +1918,7 @@ export default class Queue extends View {
               .when(state === "running", (el) => el.child(dot()))
               .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(`${named(f)}merge test · ${test.branch} @${shortId(test.commit)}`))
               .child(div().flex_none().text_color(testColor(state)).child(String(test.state))))
+            .when(Boolean(test.progress), (el) => el.child(testProgress(test.progress)))
             .when(state === "failed" && Boolean(test.output), (el) => el.child(div().text_size(10.5).text_color(t.dim).whitespace_normal().child(`output: ${test.output}`))) });
       }
       return list;
