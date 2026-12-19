@@ -182,9 +182,9 @@ hooks.deregister();
 
 // One copy of the mod: its own timers, and its view with the props it was made with.
 function copy(props = {}) {
-  const timers = [], focused = [];
+  const timers = [], later = [], focused = [];
   const cx = {
-    timer: { every: (ms, fn) => timers.push({ ms, fn }), after: (_ms, fn) => fn(cx) },
+    timer: { every: (ms, fn) => timers.push({ ms, fn }), after: (ms, fn) => (ms === 50 ? fn(cx) : later.push({ ms, fn })) },
     sleep: never, notify() {}, stop_propagation() {},
     spawn: (fn) => { fn(cx); },
     focus_handle: () => ({ focus: () => focused.push(true), release() {} }),
@@ -202,9 +202,14 @@ function copy(props = {}) {
     node.click({}, cx);
     await tick();
   };
-  const tick = async (ms) => { for (const timer of timers) if (ms === undefined ? timer.ms === 100 : timer.ms === ms) timer.fn(cx); await settle(); };
+  // With no `ms`, the reader's sync; with one, the delayed calls of that length that are set.
+  const tick = async (ms) => {
+    const due = ms === undefined ? timers.filter((timer) => timer.ms === 100) : later.splice(0).filter((timer) => timer.ms === ms);
+    for (const timer of due) timer.fn(cx);
+    await settle();
+  };
   // The host closing this copy: it releases what it holds, and its timers stop.
-  const close = () => { view.close(); timers.length = 0; };
+  const close = () => { view.close(); timers.length = 0; later.length = 0; };
   return { view, cx, focused, render, byId, click, tick, close };
 }
 
@@ -420,6 +425,29 @@ assert.equal(words(reader.byId("note-source")), "Rendered");
 await reader.click("note-source");
 assert.equal(handle().y, 400);
 
+// A file keeps its position across tabs while a search is typed; a new one goes to its first match.
+await openFrom(alpha, "card");
+search.set_value("needle");
+search.emit("change", reader.cx);
+await reader.click("note-next");
+reader.render();
+const searched = handle();
+searched.y = 250;
+const scrolls = searched.items.length;
+await openFrom(alpha, "analysis");
+reader.render();
+assert.deepEqual(handle().items, [hits[0]]);
+handle().y = 90;
+await reader.click("note-tab-card");
+reader.render();
+assert.equal(handle(), searched);
+assert.deepEqual([handle().y, handle().items.length], [250, scrolls]);
+await reader.click("note-tab-analysis");
+reader.render();
+assert.deepEqual([handle().y, handle().items.length], [90, 1]);
+search.set_value("");
+search.emit("change", reader.cx);
+
 // A4: only the latest selection and read count; failures are told apart and show no old text.
 const answer = async (read, text) => { read.resolve(text); await settle(); };
 const taken = () => host.pending.splice(0);
@@ -441,12 +469,26 @@ await reader.tick();
 await answer(taken()[0], "# alpha result");
 assert.equal(shownText(), "# alpha result");
 await reader.tick(2000);
-await reader.tick(2000);
+readerWatches().at(-1).changed([notePath(alpha.local, "result")]);
+await settle();
 const [older, newer] = taken();
 await answer(newer, "newer");
 await answer(older, "older");
 assert.equal(shownText(), "newer");
+// A read slower than the poll is not made stale by it, at first and on a refresh.
+const slow = async (start, text) => {
+  await start();
+  await reader.tick(2000);
+  await reader.tick(2000);
+  const reads = taken();
+  assert.equal(reads.length, 1);
+  await answer(reads[0], text);
+  assert.equal(shownText(), text);
+};
+await slow(() => openFrom(beta, "review"), "a slow first read");
+await slow(() => reader.tick(2000), "a slow refresh");
 host.manual = false;
+await openFrom(alpha, "result");
 
 const path = notePath(alpha.local, "result");
 const change = async () => { readerWatches().at(-1).changed([path]); await settle(); };
@@ -491,6 +533,13 @@ await panel.view.load(panel.cx);
 await reader.tick();
 assert.deepEqual(all(reader.render()).filter((node) => String(node.key).startsWith("note-tab-")).map((node) => node.key),
   ["note-tab-card", "note-tab-review", "note-tab-result"]);
+const stale = reader.byId("note-tab-review");
+kindsOf[alpha.folder] = ["card"];
+await panel.view.load(panel.cx);
+stale.click({}, reader.cx);
+await settle();
+assert.equal(note().kind, "result");
+assert.equal(shownText(), "current text");
 kindsOf[alpha.folder] = KINDS;
 await panel.view.load(panel.cx);
 // Close releases the watch, and a late answer does not bring the reader back.

@@ -153,7 +153,6 @@ export class NoteReader {
     this.query.on("change", (_e, cx) => { this.at = 0; this.scrollPending = true; cx.notify(); });
     this.query.on("submit", (_e, cx) => this.step(1, cx));
     cx.timer.every(100, (cx) => this.sync(cx)); // a click in the panel reaches this copy
-    cx.timer.every(POLL_MS, (cx) => { if (this.path) this.read(cx); });
     this.sync(cx);
   }
 
@@ -179,7 +178,8 @@ export class NoteReader {
     this.key = key;
     this.path = path;
     this.at = 0;
-    this.scrollPending = Boolean(this.query.value());
+    // A file already shown as lines keeps its position; a new one goes to its first match.
+    this.scrollPending = Boolean(this.query.value()) && !this.handles.has(`${key}\nlines`);
     this.watch(cx);
     this.read(cx);
     cx.notify();
@@ -220,7 +220,10 @@ export class NoteReader {
       } catch (e) {
         error = readError(e);
       }
-      if (seq !== this.readSeq || (text === this.text && error === this.error)) return;
+      if (seq !== this.readSeq) return;
+      // The next poll is set only now, so that a poll never makes a slow read stale.
+      cx.timer.after(POLL_MS, (cx) => { if (seq === this.readSeq) this.read(cx); });
+      if (text === this.text && error === this.error) return;
       this.text = text;
       this.error = error;
       cx.notify();
@@ -229,6 +232,8 @@ export class NoteReader {
 
   select(kind, cx) {
     const note = shared(NOTE);
+    // A tab drawn before a refresh can name a note that aq no longer lists.
+    if (!note?.open || !note.files.some(([k]) => k === kind)) return;
     setShared(NOTE, { ...note, kind });
     this.sync(cx);
   }
