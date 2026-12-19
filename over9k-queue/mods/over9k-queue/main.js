@@ -47,6 +47,8 @@
 //    merge_test (turning auto_impl or auto_decide on takes a second click; off takes one), each an
 //    `aq queue set`. A switch is green when on and muted when off. merge_test is greyed out while the
 //    config has no test command; auto_ready and merge_test are hidden with an aq that has no such field.
+//    Under them, while a card waits for a task set, one line says how long the next set still waits for
+//    more cards (`project.next_set`, decision 276), counting down on the panel's own redraws.
 // 4. auto_impl's details, always: the max-hours box, so the limit can be set before auto_impl is on;
 //    while it is on also since when and, with a limit, when it ends (`auto_impl_since` plus the limit);
 //    why it stopped itself.
@@ -101,10 +103,11 @@
 // folder there, deleted when the grant expires or the panel closes. The notes paths
 // aq gives are that machine's; this computer's vault copy is watched and opened.
 // Usage by role (decision 140): a folded block above the footer; open, it reads
-// `aq report usage --by-role --json` (with `--since 24h` while "Last 24 hours" is on):
-// a row per role with its share of the queue's cost at list price and its cost, the share of
-// each vendor in its tooltip (decision 239), and its tokens per model (input, cache write, cache
-// read, output). With an aq that gives no `cost_percent`, the share is of the output tokens and
+// `aq report usage --by-role --json` for the chosen range (All time, Last 24 hours with `--since 24h`,
+// Last week with `--since 7d`). "Show cost curve" adds a line chart of each role's cost and their
+// total over that range (decisions 280 and 281), from the same answer. It has a row per role with
+// its share of the queue's cost at list price and its cost, the share of each vendor in its tooltip
+// (decision 239), and its tokens per model (input, cache write, cache read, output). With an aq that gives no `cost_percent`, the share is of the output tokens and
 // no cost shows. Read only.
 // Task graph (decision 155): a List | Graph switch next to the tabs. Graph runs `aq report graph --json`
 // (with `--all` while the "All tasks" switch is on) per shown project and draws each row's
@@ -121,6 +124,8 @@
 // No match: a line says so, and names the All tasks switch while it is off.
 
 import { View, div, svg } from "gpui-kit";
+// For the cost curve's PathBuilder: read from the namespace, a host without it still loads the panel.
+import * as kit from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, ScrollHandle } from "gpui-base";
 import { theme, appHome, readTextFile, writeTextFile, watchFolder, run, notify, hc, layout, checking } from "herdr";
 // Folders in one form on Windows (paths.js; over9k's, copied).
@@ -147,7 +152,15 @@ const CLI = 3; // the version of aq's commands this panel is written for (`cli` 
 const DESIGN_TERMINAL = "design-terminal";
 const USAGE_TIMEOUT = 300000; // `--usage` runs du over the agent folders
 const PASSWORD_TIMEOUT = 60000; // the password box closes after this long with no input (decision 70)
-const ROLE_SINCE = "24h"; // the "Last 24 hours" switch of the usage by role
+// The ranges of the usage by role: key, button, and the `--since` of the report (null: all time).
+const ROLE_RANGES = [["all", "All time", null], ["24h", "Last 24 hours", "24h"], ["7d", "Last week", "7d"]];
+// The theme colour of each role's line in the cost curve; another role takes one of EXTRA_COLORS by its name.
+const ROLE_COLORS = {
+  design: "ansi5", "task-set-reviewer": "ansi6", impl: "ansi4", exp: "ansi3", review: "ansi2",
+  "review-verifier": "ansi13", "impl-verifier": "ansi12", analysis: "ansi1",
+};
+const EXTRA_COLORS = ["ansi9", "ansi10", "ansi11", "ansi14"];
+const CHART_H = 84; // the height of the cost curve
 const CARDS_SINCE = "7d"; // the days of the cards-per-day chart (decision 193)
 // The parts of a day's bar, from the bottom up: aq report stats' field, the label, and the task
 // state whose colour it takes.
@@ -329,6 +342,23 @@ function autoImplLine(project, now = new Date()) {
     stopped: stopped == null ? null : typeof stopped === "string" ? stopped : (stopped.reason ?? JSON.stringify(stopped)),
   };
 }
+// Seconds as "12m 34s", with the hours when there are any.
+const fmtDuration = (s) => `${s >= 3600 ? `${Math.floor(s / 3600)}h ` : ""}${Math.floor(s / 60) % 60}m ${s % 60}s`;
+// The header's line of the next task set (decision 276), from `project.next_set` of a status read at `readAt`:
+// { text, time, tip }, or null with no card waiting, a stopped daemon or an aq that gives none.
+function nextSetLine(project, readAt, now = Date.now()) {
+  const next = project?.next_set;
+  if (!next || project.running === false) return null;
+  const tip = "The set can form sooner if a limit is reached or no unfinished draft remains.";
+  if (next.state === "timed") {
+    const left = Math.ceil(next.seconds - (now - readAt) / 1000);
+    if (left > 0) return { text: "Next task set in", time: fmtDuration(left), tip };
+  }
+  if (next.state === "timed" || next.state === "due") return { text: "Next task set on next tick", tip };
+  if (next.state === "paused") return { text: "Task set formation paused · auto_ready off" };
+  if (next.state === "no_candidate") return { text: "Ready cards waiting · no eligible set" };
+  return null;
+}
 // How urgent a notice is, the smallest first: another version than aq, a jammed queue, a failed
 // merge test, slots that are not set up, then the other merge tests (running, waiting, passed).
 const NOTICE_RANK = { cli: 0, jam: 1, "test-failed": 2, setup: 3, "test-running": 4, "test-waiting": 5, "test-passed": 6 };
@@ -504,6 +534,76 @@ const roleRows = (data) => (data?.roles ?? []).map((r) => {
     }),
   };
 });
+// The cost curve (decisions 280 and 281), from `cost_curve` of the same report.
+const roleColor = (role) => ROLE_COLORS[role] ?? EXTRA_COLORS[[...role].reduce((a, c) => a + c.charCodeAt(0), 0) % EXTRA_COLORS.length];
+// A cost with what is known of it: null has no price, `partial` says only a part has one.
+const fmtAmount = (cost, partial) => (cost == null ? "no price" : `${fmtCost(cost)}${partial ? " (partly priced)" : ""}`);
+const pad2 = (n) => String(n).padStart(2, "0");
+const fmtAt = (iso) => { const d = new Date(iso); return `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`; };
+// What the curve shows: `lines` (one a role, then the total; a value for each interval, null where
+// there is no price), `tips` (the words of each interval), `legend` (the amounts of the whole
+// range) and the labels. Null when the report has no curve (an older aq).
+const curveView = (data) => {
+  const curve = data?.cost_curve;
+  if (!Array.isArray(curve?.points)) return null;
+  const points = curve.points, hours = curve.interval_hours ?? 1;
+  const roles = (data.roles ?? []).map((r) => r.role);
+  const at = (p, role) => (p.roles?.[role] === undefined ? 0 : p.roles[role]);
+  const short = (p) => new Date(p.end) - new Date(p.start) < hours * 3600000;
+  const partly = (p, role) => Boolean(p.unpriced?.includes(role));
+  const lines = [
+    ...roles.map((role) => ({ name: role, color: roleColor(role), width: 1.25, values: points.map((p) => at(p, role)) })),
+    { name: "Total", color: "foreground", width: 2.5, values: points.map((p) => p.total) },
+  ];
+  const tips = points.map((p) => [
+    `${fmtAt(p.start)} to ${fmtAt(p.end)}${short(p) ? " (partial)" : ""}`,
+    ...roles.map((role) => `${role}: ${fmtAmount(at(p, role), partly(p, role))}`),
+    `Total: ${fmtAmount(p.total, Boolean(p.unpriced?.length))}`,
+  ].join("\n"));
+  // The amounts of the range are the report's own: they have the undated usage too. A model that
+  // used no tokens costs 0 also without a price, so it does not say that the row has one.
+  const spent = (use) => !use || Object.values(use).some((n) => Number(n) > 0);
+  const amount = (row) => {
+    const unpriced = row?.unpriced ?? [];
+    const priced = Object.entries(row?.model_costs ?? {}).some(([model, cost]) => cost != null && spent(row.usage?.[model]));
+    return fmtAmount(unpriced.length && !priced ? null : row?.cost, Boolean(unpriced.length));
+  };
+  const legend = [
+    ...(data.roles ?? []).map((r) => ({ name: r.role, color: roleColor(r.role), amount: amount(r) })),
+    { name: "Total", color: "foreground", amount: amount(data.total) },
+  ];
+  const undated = curve.undated, hasUndated = Boolean(undated) && (undated.total !== 0 || undated.unpriced?.length > 0);
+  const shares = hasUndated ? roles.filter((role) => at(undated, role) !== 0).map((role) => `${role} ${fmtAmount(at(undated, role), partly(undated, role))}`) : [];
+  const firstShort = points.length > 0 && short(points[0]), lastShort = points.length > 1 && short(points.at(-1));
+  return {
+    lines, tips, legend,
+    max: Math.max(0, ...lines.flatMap((l) => l.values).filter((v) => v != null)),
+    scale: `Cost per ${hours === 1 ? "hour" : hours === 24 ? "UTC day" : `${hours / 24} UTC days`}, local time`,
+    from: points[0] ? fmtAt(points[0].start) : "", to: points.length ? fmtAt(points.at(-1).end) : "",
+    partial: firstShort && lastShort ? "The first and last intervals are partial"
+      : firstShort ? "The first interval is partial" : lastShort ? "The last interval is partial" : "",
+    undated: hasUndated
+      ? `Not in the curve (no recorded hour): ${fmtAmount(undated.total, Boolean(undated.unpriced?.length))}${shares.length ? ` · ${shares.join(", ")}` : ""}`
+      : "",
+  };
+};
+// The path of one line, x in percent of the chart. Null values break it, so what has no price is
+// never drawn as 0; a value alone between breaks is a short flat piece. Null when there is none.
+const linePath = (values, max, width) => {
+  const runs = [[]];
+  values.forEach((v, i) => { if (v == null) runs.push([]); else runs.at(-1).push([i, v]); });
+  if (!runs.some((run) => run.length)) return null;
+  const x = (slot) => `${(slot / values.length) * 100}%`;
+  const y = (v) => CHART_H - 2 - (max > 0 ? (v / max) * (CHART_H - 4) : 0);
+  const path = kit.PathBuilder.stroke(width);
+  for (const run of runs) {
+    if (run.length === 1) {
+      const [[i, v]] = run;
+      path.move_to(x(i + 0.2), y(v)).line_to(x(i + 0.8), y(v));
+    } else run.forEach(([i, v], n) => (n ? path.line_to(x(i + 0.5), y(v)) : path.move_to(x(i + 0.5), y(v))));
+  }
+  return path.build();
+};
 const LEVEL_RANK = { ok: 0, warn: 1, critical: 2 };
 
 export default class Queue extends View {
@@ -538,9 +638,10 @@ export default class Queue extends View {
     this.machines = []; // worker machines (hc machine ls)
     this.footerOpen = false;
     this.roleOpen = false; // the usage-by-role block is open
-    this.roleRecent = false; // its "Last 24 hours" switch
+    this.roleRange = "all"; // its range (ROLE_RANGES)
+    this.roleChart = false; // its "Show cost curve" switch
     this.roleScroll = ScrollHandle.new();
-    this.roleUsage = null; // aq report usage --by-role --json: { folder, since, data } or { folder, since, error }
+    this.roleUsage = null; // aq report usage --by-role --json: { folder, range, data } or { folder, range, error }
     this.roleSeq = 0; // a newer read makes an older one's answer stale
     this.cardsOpen = false; // the cards-per-day block is open
     this.cardStats = null; // aq report stats --json: { folder, days } or { folder, error }
@@ -747,6 +848,7 @@ export default class Queue extends View {
       const p = this.projects[folder]; // load() may have replaced it
       if (this.here !== folder || !p?.data?.project || typeof running !== "boolean") return;
       p.data.project.running = running;
+      if (!running) delete p.data.project.next_set; // a stopped daemon forms no set: the next read says it anew
       p.checkedAt = Date.now();
       cx.notify();
     } finally {
@@ -780,7 +882,8 @@ export default class Queue extends View {
       const data = r?.code === 0 ? parse(r.stdout) : null;
       if (data && routes.has(folder)) this.localizeNotes(data, configs[i]);
       const herdr = Object.fromEntries(Object.entries(configs[i]?.machines ?? {}).filter(([, m]) => m?.herdr).map(([name, m]) => [name, m.herdr]));
-      next[folder] = data ? { queue: true, data, herdr, checkedAt: Date.now() } : { queue: true, error: errText(r, "aq status failed") };
+      // readAt: what the times left in this status count from; checkedAt moves with each check of the daemon.
+      next[folder] = data ? { queue: true, data, herdr, readAt: Date.now(), checkedAt: Date.now() } : { queue: true, error: errText(r, "aq status failed") };
     }));
     if (version !== this.hereVersion) return;
     this.projects = next;
@@ -905,18 +1008,27 @@ export default class Queue extends View {
     cx.notify();
   }
 
-  // The usage by role of the project (aq report usage --by-role --json, --since 24h
-  // with the switch on). Run on open, on the switch, and with each load while open.
+  // The usage by role of the project (aq report usage --by-role --json, with the `--since` of the
+  // range). Run on open, on a change of range, and with each load while open.
   async loadRoleUsage(cx) {
     const folder = this.queueFolder();
     if (!folder || checking()) return;
-    const since = this.roleRecent ? ROLE_SINCE : null;
+    const range = this.roleRange;
+    const since = ROLE_RANGES.find(([key]) => key === range)[2];
     const seq = ++this.roleSeq;
     const r = await aq(folder, ["report", "usage", "--by-role", "--json", ...(since ? ["--since", since] : [])], { timeout: 60000 }).catch((e) => ({ code: -1, stderr: String(e) }));
-    if (seq !== this.roleSeq) return;
+    if (seq !== this.roleSeq || folder !== this.queueFolder()) return;
     const data = r?.code === 0 ? parse(r.stdout) : null;
-    this.roleUsage = data ? { folder, since, data } : { folder, since, error: errText(r, "aq report usage failed") };
+    this.roleUsage = data ? { folder, range, data } : { folder, range, error: errText(r, "aq report usage failed") };
     cx.notify();
+  }
+
+  setRoleRange(range, cx) {
+    if (range === this.roleRange) return;
+    this.roleRange = range;
+    this.roleUsage = null;
+    this.roleScroll.scroll_to_item(0);
+    cx.spawn(async (cx) => this.loadRoleUsage(cx));
   }
 
   // The project's cards per day over the last 7 days (aq report stats --json --since 7d).
@@ -1834,9 +1946,38 @@ export default class Queue extends View {
               .child(div().text_size(10).text_color(t.dim).child(label))))));
     };
 
+    // The cost curve of the usage by role: a line a role and a heavier one for the total, on one
+    // scale, an interval's costs in the tooltip of its column, the range's amounts in the legend.
+    const curveBlock = (data) => {
+      const view = curveView(data);
+      const note = () => div().flex_none().text_size(10).text_color(t.dim).whitespace_normal();
+      const box = v_flex().id("role-curve").flex_none().gap(3);
+      if (!view) return box.child(note().child("Cost curve unavailable: update aq"));
+      const paint = (line) => {
+        const path = linePath(line.values, view.max, line.width);
+        return path ? [window.paint_path(path, t[line.color]).absolute().top_0().left_0().size_full()] : [];
+      };
+      return box
+        .when(view.tips.length === 0, (el) => el.child(note().child("No dated usage to plot")))
+        .when(view.tips.length > 0, (el) => el
+          .child(h_flex().id("role-curve-scale").justify_between().gap(6).child(note().child(view.scale)).child(note().child(`top ${fmtCost(view.max)}`)))
+          .child(div().id("role-chart").relative().w_full().h(CHART_H).flex_none().border_b(1).border_color(t.border)
+            .children(view.lines.flatMap(paint))
+            .child(h_flex().absolute().top_0().left_0().size_full().children(view.tips.map((tip, i) => div().id(`role-at-${i}`)
+              .flex_1().min_w(0).h_full().hover((s) => s.bg(t.foreground + "14")).tooltip(tip)))))
+          .child(h_flex().id("role-curve-ends").justify_between().gap(6).child(note().child(view.from)).child(note().child(view.to)))
+          .when(Boolean(view.partial), (el2) => el2.child(note().child(view.partial))))
+        .child(h_flex().id("role-legend").flex_wrap().gap(8).items_center().children(view.legend.map((entry) => h_flex().id(`role-legend-${entry.name}`).gap(4).items_center()
+          .child(div().w(10).h(entry.name === "Total" ? 4 : 2).flex_none().bg(t[entry.color]))
+          .child(div().text_size(10).text_color(t.muted).child(`${entry.name} ${entry.amount}`)))))
+        .when(Boolean(view.undated), (el) => el.child(note().child(view.undated)));
+    };
+
     // Usage by role: a row per role (share of the queue's cost, and its cost), its models under it.
     const roleBlock = () => {
-      const ru = this.roleUsage, data = ru?.data, roles = roleRows(data);
+      // Another project's answer is not shown while this one's is read.
+      const ru = this.roleUsage?.folder === this.queueFolder() ? this.roleUsage : null;
+      const data = ru?.data, roles = roleRows(data);
       const open = this.roleOpen;
       return v_flex().flex_initial().min_h(0).px(10).py(6).gap(4).border_t(1).border_color(t.border)
         .child(h_flex().id("role-head").flex_none().gap(6).items_center().cursor_pointer()
@@ -1846,19 +1987,21 @@ export default class Queue extends View {
             cx.notify();
           })
           .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(11).flex_none().text_color(t.dim))
-          .child(div().flex_1().text_size(11.5).text_color(t.muted).child("Usage by role"))
-          .when(open, (el) => el.child(button("role-recent", "Last 24 hours", (cx) => {
-            this.roleRecent = !this.roleRecent;
-            this.roleUsage = null;
+          .child(div().flex_1().text_size(11.5).text_color(t.muted).child("Usage by role")))
+        .when(open, (el) => el.child(h_flex().id("role-ranges").flex_none().flex_wrap().gap(4)
+          .children(ROLE_RANGES.map(([key, label]) => button(`role-range-${key}`, label, (cx) => this.setRoleRange(key, cx), this.roleRange === key ? t.accent : null)))
+          .child(button("role-chart-toggle", "Show cost curve", () => {
+            this.roleChart = !this.roleChart;
             this.roleScroll.scroll_to_item(0);
-            cx.spawn(async (cx) => this.loadRoleUsage(cx));
-          }, this.roleRecent ? t.accent : null))))
+          }, this.roleChart ? t.accent : null))))
         .when(open && Boolean(ru?.error), (el) => el.child(div().text_size(11).text_color(t.ansi1).whitespace_normal().child(ru.error)))
         .when(open && !ru, (el) => el.child(div().text_size(11).text_color(t.dim).child("Loading…")))
         .when(open && Boolean(data) && roles.length === 0, (el) => el.child(div().text_size(11).text_color(t.dim).child("No sessions")))
         // Only the viewport shrinks. Its children keep their full height and overflow it.
         .when(open && roles.length > 0, (el) => el.child(v_flex().id("role-body").flex_initial().min_h(0).max_h(260)
           .overflow_y_scrollbar().track_scroll(this.roleScroll).gap(3)
+          // Inside the viewport, so the chart can't keep the last role or model out of reach.
+          .when(this.roleChart, (el2) => el2.child(curveBlock(data)))
           .children(roles.map((r) => v_flex().id(`role-${r.role}`).flex_none().gap(1)
             .child(h_flex().id(`role-row-${r.role}`).flex_none().gap(6).text_size(11.5)
               .when(Boolean(r.tip), (el) => el.tooltip(r.tip))
@@ -1869,7 +2012,9 @@ export default class Queue extends View {
             .children(r.models.map((m) => div().id(`role-${r.role}-${m.model}`).flex_none().pl(12).truncate().text_size(10.5).text_color(t.dim)
               .tooltip(m.tip)
               .child(m.line)))))))
-        .when(open && roles.some((r) => r.cost !== null), (el) => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child("Costs are at list price")));
+        .when(open && roles.some((r) => r.cost !== null), (el) => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child("Costs are at list price")))
+        .when(open && Boolean(data?.cache_write_cost_may_be_low), (el) => el.child(div().flex_none().text_size(10.5).text_color(t.dim).whitespace_normal()
+          .child("Cache-write cost may be too low: some cache writes did not say which are kept for 1 hour")));
     };
 
     // The notices (version, jam, slot setup, merge tests): { rank, key, short (its part of the folded
@@ -2054,6 +2199,7 @@ export default class Queue extends View {
     const tick = headP?.last_tick?.time ? headP.last_tick : null;
     const goal = goalLine(headP?.goal);
     const impl = headP ? autoImplLine(headP) : null;
+    const nextSet = headP ? nextSetLine(headP, hereP.readAt) : null;
     // What belongs under a line of the header: its confirms, the password box and a command's error
     // output. at null: the password box of a button that is not in the header (a row's, the footer's).
     const confirm = (id, text, cancel) => h_flex().gap(6).mx(14).mb(8).px(8).py(5).items_center().rounded(6).bg(t.ansi3 + "1f")
@@ -2102,6 +2248,11 @@ export default class Queue extends View {
               .text_size(11.5).text_color(t.dim).child("merge_test: no test command in the config")
             : toggle("merge-test-toggle", "merge_test", Boolean(headP.merge_test), (cx) => this.toggle(this.here, "merge_test", Boolean(headP.merge_test), cx))))))
         .children(under("switch"))
+        // The next task set: only the time left is green.
+        .when(Boolean(nextSet), (el) => el.child(h_flex().id("header-next-set").flex_wrap().gap(4).px(14).pb(8).items_center().text_size(10.5).text_color(t.dim)
+          .when(Boolean(nextSet?.tip), (line) => line.tooltip(nextSet.tip))
+          .child(div().child(nextSet?.text))
+          .when(Boolean(nextSet?.time), (line) => line.child(div().text_color(t.ansi2).child(nextSet.time)))))
         // 4: auto_impl's details, also while it is off, so that the limit can be set first.
         .when(Boolean(impl), (el) => el.child(h_flex().id("header-auto-impl").flex_wrap().gap(4).px(14).pb(8).items_center().text_size(10.5).text_color(t.dim)
           .child(div().child(impl.on ? `auto_impl on${impl.since ? ` since ${impl.since}` : ""} · total time` : "auto_impl total time"))

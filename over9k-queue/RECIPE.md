@@ -25,6 +25,14 @@ a 10px radius. Colours are theme names.
      says `on` (`ansi2` text and border) or `off` (`muted`), as `auto_messages`
      below does too. `merge_test` is greyed out ("no test command in the config")
      while the config has no `merge_test_command`.
+     While a card waits for a task set, one line in 10.5px `dim` stands right under
+     the switches: "Next task set in 12m 34s", with only the time left in `ansi2`,
+     or "Next task set on next tick", "Task set formation paused · auto_ready off"
+     or "Ready cards waiting · no eligible set". The tooltip of the first two says
+     that the set can form sooner if a limit is reached or no unfinished draft
+     remains. The time is how long the set still waits for more cards, not when
+     work starts. It counts down on the panel's redraws and is read again with
+     each status. No line with no ready card, a stopped daemon or an older aq.
   4. **`auto_impl`'s details**, always, in 10.5px `dim`, so the limit can be set
      before `auto_impl` is on. Off: "auto_impl total time [ ] hours", with the box
      for that limit. On: "auto_impl on since 18:00 · total time [3] hours · ends
@@ -129,10 +137,25 @@ a 10px radius. Colours are theme names.
   cost, so the bars show the share of cost. "Costs are at list price" stands below.
   Hovering a role's row shows each vendor's share of the role's cost, with its cost,
   and the models without a price. Under the row, one line per model has its tokens;
-  a model without a price says "no price", and no cost or percent counts it. "Last
-  24 hours" limits it to the last day. The role and model rows scroll independently
-  of the task list within a viewport up to 260 px tall. The heading, time filter
-  and price note stay outside the scrolling rows.
+  a model without a price says "no price", and no cost or percent counts it. The
+  role and model rows scroll independently of the task list within a viewport up to
+  260 px tall. The heading, the range buttons and the price notes stay outside the
+  scrolling rows.
+  - **Range:** "All time" (the first one), "Last 24 hours" or "Last week" (the last
+    seven days, rolling). The window starts at the start of the hour it falls in.
+  - **Show cost curve** (off at first, kept when the range changes) draws the cost
+    over the range at the top of the scrolling rows: one line per role and a heavier
+    Total line, on one time axis and one dollar scale, whose top is written above the
+    chart. A point is the list-price cost in US dollars of one interval: an hour when
+    the range has at most 48 hours, else a UTC day, and in a long "All time" a group
+    of days (at most 30 points). The first and last interval can be partial, and a
+    note says so. Times are local; a UTC day starts at the local time of midnight UTC.
+    Hovering an interval shows its bounds, each role's cost and the total. The legend
+    below has each role's cost and the total for the whole range.
+  - A model without a price is never drawn as free: an interval where a role used only
+    such models breaks that line and says "no price", and one where only a part is
+    priced says "(partly priced)". Usage recorded without an hour is in the "All time"
+    amounts and not in the curve; its cost stands below the legend.
 - **Footer**, with a 1px `border` above: "aq queue run is running" / "is not
   running" (with Start) "· checked 3s ago" (since the panel last looked), folding open to each machine's volumes (free space
   per path), the agent folders' sizes, "Start disk_watch" when it isn't running,
@@ -176,9 +199,11 @@ a 10px radius. Colours are theme names.
 - **Cards per day** comes from `aq report stats --json --since 7d`, read when the block
   is opened and, while it is open, with every refresh of the panel.
 - **Usage by role** comes from `aq report usage --by-role --json` (with `--since 24h`
-  for "Last 24 hours"), read when the block is opened and, while it is open, with
-  every refresh of the panel. With an `aq` that gives no `cost_percent`, the bars
-  show the share of the output tokens, and no cost.
+  for "Last 24 hours" and `--since 7d` for "Last week"), read when the block is opened,
+  when the range changes and, while it is open, with every refresh of the panel. The
+  cost curve is `cost_curve` of the same answer. With an `aq` that gives no
+  `cost_percent`, the bars show the share of the output tokens, and no cost; with one
+  that gives no `cost_curve`, the chart says it is unavailable.
 - **Groups:** proposed, proposed-drop and failed need you; verified impl tasks
   too when the project doesn't merge on its own (`auto_merge` off). Exp tasks
   end at verified, review and analysis tasks at reviewed.
