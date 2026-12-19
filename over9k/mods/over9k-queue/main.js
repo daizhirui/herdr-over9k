@@ -343,7 +343,7 @@ function taskFacts(task) {
 // Decision 146: a task of a task set shows as <set_id>-<task_id>; commands still take the task id.
 const shownId = (task) => (task.set_id ? `${task.set_id}-${task.id}` : task.id);
 // Decision 213: the messages that wait for the user to send them to design, by kind in the order aq gives
-// them: { count, kinds: [[kind, messages]] }. null: this aq's status has no `messages`.
+// them: { count, sent, kinds: [[kind, messages]] }. null: this aq's status has no `messages`.
 function messagesOf(data) {
   const waiting = data?.messages?.waiting;
   if (!Array.isArray(waiting)) return null;
@@ -353,7 +353,7 @@ function messagesOf(data) {
     if (!kinds.has(kind)) kinds.set(kind, []);
     kinds.get(kind).push(m);
   }
-  return { count: waiting.length, kinds: [...kinds] };
+  return { count: waiting.length, sent: data.messages.sent ?? 0, kinds: [...kinds] };
 }
 // The `aq queue goal` command that sets the goal: `text`, reminding design every `minutes`. A text that starts with "-"
 // goes after "--", so that aq does not take it for an option.
@@ -1370,7 +1370,10 @@ export default class Queue extends View {
     // head), conflicts, links, agent / fail jumps, the revert plan and the state's buttons.
     const detail = (r, key) => {
       const { task, tasks } = r;
-      const agent = agentOf(task), fail = task.status === "failed" ? this.failTab(task.id) : null;
+      const agents = AGENT_FIELDS.filter((field) => task[field]).map((field) => ({
+        ...task.agents?.find((a) => a.agent === field), field, terminal: task[field],
+      }));
+      const fail = task.status === "failed" ? this.failTab(task.id) : null;
       const acts = buttons(r);
       const why = task.status === "blocked" ? null : reasonOf(task); // a blocked task's shows under its head
       const files = Object.entries(task.files ?? {});
@@ -1379,8 +1382,16 @@ export default class Queue extends View {
       const resolver = conflict ? resolverOf(task, tasks) : null;
       const resolverCard = resolver?.files?.card;
       const facts = taskFacts(task);
+      if (task.waiting?.length) facts.push(["Waits for", task.waiting.join(", ")]);
+      if (task.resolves) facts.push(["Resolves", task.resolves]);
+      if (task.set_review_round) facts.push(["Card review",
+        [`round ${task.set_review_round}`, task.set_review_state].filter(Boolean).join(" · ")]);
+
       const set = r.inSet ? null : setOf(this.projects[r.folder]?.data, task);
       const cardReviewer = task.set_review_terminal;
+      const links = agents.filter((a) => !set?.agents?.some((session) =>
+        session.agent === a.field && session.terminal === a.terminal));
+
       return v_flex().px(10).pb(8).gap(6)
           .when(Boolean(task.plan_delta), (el) => el.child(div().px(8).py(6).rounded(6).bg(t.background).text_size(11.5).line_height("16px")
             .text_color(t.muted).whitespace_normal().child(task.plan_delta)))
@@ -1403,9 +1414,11 @@ export default class Queue extends View {
               : div().text_color(t.foreground).child(`${resolver.id}${resolver.status ? ` (${resolver.status})` : ""}`))))
           .when(files.length > 0, (el) => el.child(h_flex().flex_wrap().gap(2)
             .children(files.map(([k, path]) => link(`file-${key}-${k}`, FILE_LABELS[k] ?? k, () => this.openInObsidian(path))))))
-          .when(Boolean(agent) || Boolean(fail) || Boolean(cardReviewer), (el) => el.child(h_flex().flex_wrap().gap(2)
+          .when(links.length > 0 || Boolean(fail) || Boolean(cardReviewer), (el) => el.child(h_flex().flex_wrap().gap(2)
             .when(Boolean(cardReviewer), (el) => el.child(link(`card-reviewer-${key}`, `Go to card reviewer (${cardReviewer})`, () => this.goTerminal(cardReviewer))))
-            .when(Boolean(agent), (el) => el.child(link(`agent-${key}`, `Go to ${agent.field.replace("_", " ")} (${agentLabel(agent)})`, () => this.goTerminal(agent.terminal))))
+            .children(links.map((agent) =>
+              link(`agent-${key}-${agent.field}`, `Go to ${agent.field.replaceAll("_", " ")} (${agentLabel(agent)})`,
+                () => this.goTerminal(agent.terminal))))
             .when(Boolean(fail), (el) => el.child(link(`fail-${key}`, `Go to ${FAIL}${task.id}`, () => this.goTab(fail))))))
           .when(this.revertPlan?.key === key, (el) => el.child(v_flex().gap(1).px(8).py(5).rounded(6).bg(t.ansi1 + "1f").text_size(11.5).line_height("16px").text_color(t.ansi1)
             .child(div().child("Revert takes back:"))
@@ -1451,7 +1464,7 @@ export default class Queue extends View {
           .when(conflict, (el) => el.child(badge(mergeFailureText(task), t.ansi1)))
           .when(!r.staged && Boolean(task.merge_test), (el) => el.child(badge(`test: ${task.merge_test}`, testColor(testState(task.merge_test)))))
           .when(Boolean(repo), (el) => el.child(div().flex_none().max_w(80).truncate().text_size(10.5).text_color(t.dim).child(repo)))
-          .when(this.mode === "all", (el) => el.child(div().flex_none().max_w(90).truncate().text_size(10.5).text_color(t.muted).child(this.name(folder)))))
+          .when(this.mode === "all", (el) => el.child(div().flex_none().max_w(90).truncate().text_size(10.5).text_color(t.muted).when(Boolean(r.project?.path), (name) => name.tooltip(r.project.path)).child(this.name(folder)))))
         .when(task.status === "blocked", (el) => el.child(div().id(`why-${key}`).px(8).pb(5).pl(30).text_size(11.5).line_height("16px")
           .text_color(reasonOf(task) ? t.ansi3 : t.dim).whitespace_normal().child(reasonOf(task) || "no reason given")))
         .when(opened, (el) => el.child(detail(r, key)))
@@ -1607,7 +1620,8 @@ export default class Queue extends View {
       for (const f of shownFolders) {
         const gr = this.graphs[f], rows2 = gr?.data?.rows ?? [];
         const cols = Math.max(1, ...rows2.map((g) => Math.max((g.col ?? 0) + 1, ...[g.lanes_in, g.lanes_out].map((l) => (l ?? []).reduce((a, x, c) => (x != null ? c + 1 : a), 0)))));
-        if (shownFolders.length > 1) blocks.push(div().mt(6).px(8).h(26).flex().items_center().text_size(11).text_color(t.dim).child(this.name(f)));
+        if (shownFolders.length > 1) blocks.push(div().mt(6).px(8).h(26).flex().items_center().text_size(11).text_color(t.dim)
+          .when(Boolean(this.projects[f]?.data?.project?.path), (name) => name.tooltip(this.projects[f].data.project.path)).child(this.name(f)));
         if (gr?.error) blocks.push(div().mx(8).my(4).px(8).py(5).rounded(6).bg(t.ansi1 + "1f").text_size(11.5).text_color(t.ansi1).whitespace_normal().child(gr.error));
         else if (!gr) blocks.push(div().px(8).py(6).text_size(11.5).text_color(t.dim).child("Loading…"));
         else if (!rows2.length) blocks.push(div().px(8).py(6).text_size(12).text_color(t.dim).child("No tasks"));
@@ -1784,7 +1798,7 @@ export default class Queue extends View {
             .children((jam.roots ?? []).map((root, i) => {
               const task = (tasks ?? []).find((x) => x.id === root.task);
               return div().id(`jam-${f}-${i}`).whitespace_normal().text_color(t.foreground)
-                .child(`${task ? shownId(task) : root.task} · ${root.status} · holds up ${root.count} · ${root.release}`);
+                .child(`${task ? shownId(task) : root.task} · ${root.status} · holds up ${root.count}${root.holds?.length ? ` (${root.holds.join(", ")})` : ""} · ${root.release}`);
             })) });
       }
       // Decision 202: each machine with slots that are not set up, why, and the command to run.
@@ -1860,6 +1874,7 @@ export default class Queue extends View {
         .child(h_flex().id("messages-line").flex_wrap().gap(4).items_center().text_size(11.5)
           .child(toggle("auto-messages-toggle", "auto_messages", on, (cx) => this.setOption(folder, messageArgs("auto", on), cx, "messages")))
           .child(div().pr(2).text_size(10.5).text_color(t.dim).child(`messages for design ${msgs.count}`))
+          .child(div().id("messages-sent").text_size(10.5).text_color(t.dim).child(`sent, awaiting receipt: ${msgs.sent}`))
           .children(msgs.kinds.map(([kind, list]) => tab(`messages-kind-${kind}`, `${kind} ${list.length}`, isOpen(kind), () => {
             const key = `${folder}|${kind}`;
             if (!this.openKinds.delete(key)) this.openKinds.add(key);
@@ -1928,7 +1943,7 @@ export default class Queue extends View {
         // 1: the queue and its daemon.
         .child(h_flex().id("header-queue").flex_wrap().min_h(42).flex_none().px(14).py(4).gap(6).items_center()
           .child(div().font_semibold().child("Queue"))
-          .when(Boolean(headP), (el) => el.child(div().flex_none().max_w(120).truncate().text_size(11.5).text_color(t.muted).child(this.name(this.here))))
+          .when(Boolean(headP), (el) => el.child(div().flex_none().max_w(120).truncate().text_size(11.5).text_color(t.muted).when(Boolean(headP.path), (name) => name.id("project-path").tooltip(headP.path)).child(this.name(this.here))))
           .when(Boolean(headP?.id_prefix), (el) => el.child(div().id("header-prefix").flex_none().text_size(10.5).text_color(t.dim).child(`prefix ${headP.id_prefix}-`)))
           .when(typeof headP?.running === "boolean", (el) => el.child(div().flex_none().text_size(10.5).text_color(headP.running ? t.dim : t.ansi1)
             .child(headP.running ? "daemon running" : "daemon not running")))
