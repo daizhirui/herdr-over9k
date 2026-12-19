@@ -634,6 +634,8 @@ export default class Queue extends View {
     try { this.graphAll = localStorage.getItem("queue.graphAll") === "1"; } catch { this.graphAll = false; }
     this.graphs = {}; // folder -> { all, data: aq report graph --json } or { all, error }
     this.graphSeq = 0; // a newer read makes an older one's answer stale
+    this.loadSeq = 0; // the number of the last status read started
+    this.loadedSeq = 0; // the number of the read shown: the answer of an older one is dropped
     this.open = null; // "folder|id" of the opened row
     this.lastFocus = null; // the terminal or Chat pane last focused (focusSource)
     this.noteWindow = null; // the note reader's window, in a layout without a reader block
@@ -885,7 +887,7 @@ export default class Queue extends View {
   }
 
   async load(cx) {
-    const version = this.hereVersion;
+    const seq = ++this.loadSeq, version = this.hereVersion;
     const next = {};
     const folders = this.folders();
     const read = (path) => readTextFile(path).catch(() => null);
@@ -904,7 +906,8 @@ export default class Queue extends View {
       // readAt: what the times left in this status count from; checkedAt moves with each check of the daemon.
       next[folder] = data ? { queue: true, data, herdr, readAt: Date.now(), checkedAt: Date.now() } : { queue: true, error: errText(r, "aq status failed") };
     }));
-    if (version !== this.hereVersion) return;
+    if (version !== this.hereVersion || seq < this.loadedSeq) return;
+    this.loadedSeq = seq; // not the last started: reads that overlap each other would then never show
     this.projects = next;
     refreshNoteTabs(next);
     this.prunePicked();
