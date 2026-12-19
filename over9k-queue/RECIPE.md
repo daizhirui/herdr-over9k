@@ -37,11 +37,17 @@ a 10px radius. Colours are theme names.
      **Dismiss**. With none waiting, N is 0, there are no chips, and Send and Dismiss are
      greyed out and do nothing. A click on a chip shows that kind's texts under the
      line, each with its time, on `raised` (scrolling past 160px); another click
-     hides them. A separate count shows messages sent and awaiting receipt. With an
-     `aq` whose status has no `messages`, this line does not show.
+     hides them. A separate count shows messages sent and awaiting receipt. Beside
+     the switch, **set_design_terminal** shows the focused pane's terminal address
+     (Chat uses its backing terminal), even with no messages waiting. It runs
+     `aq queue design-terminal <address>` for the current project. The registered
+     address appears separately, with `unset` for an empty destination and
+     `unsupported by aq` when status lacks the field. The button needs a live
+     terminal for the resolved project. Older inbox status without `messages`
+     omits the inbox controls.
   - **Confirms and errors** stand under the line they belong to: the second-click
     confirms and a switch's error under the switches, the hours box's under its
-    line, Send's and Dismiss's under the messages. The password box is under the
+    line, and Send, Dismiss and design-terminal errors under the messages. The password box is under the
     line whose button asked; for a row's or the footer's button, under line 5.
     The queue's **goal** stands under these: its text, its state as a badge (`ansi2`
     active, else `ansi3`; with why it is paused) and "every 30 min · last reminded
