@@ -67,7 +67,8 @@
 //    shown project's `aq status --json` is not CLI, and the box says which side is out of date; no
 //    `cli`: aq is; the buttons stay usable), a jammed queue (decision 194: `jam` is not null; for how
 //    many minutes, with a line per root: the task, its state, how many tasks it holds up and how to
-//    release it), slots that are not set up and the last merge test of each integration branch.
+//    release it), slots that are not set up, design notes that are not watched (decision 289:
+//    `project.design_notes_warning` is not null) and the last merge test of each integration branch.
 // 7. The tabs, and in the graph its search.
 // Footer: whether `aq queue run` serves the project (Start: `aq queue ensure --start`); free space
 // per machine and volume (this one's `disk_watch check --json`, each worker
@@ -362,7 +363,7 @@ function nextSetLine(project, readAt, now = Date.now()) {
 }
 // How urgent a notice is, the smallest first: another version than aq, a jammed queue, a failed
 // merge test, slots that are not set up, then the other merge tests (running, waiting, passed).
-const NOTICE_RANK = { cli: 0, jam: 1, "test-failed": 2, setup: 3, "test-running": 4, "test-waiting": 5, "test-passed": 6 };
+const NOTICE_RANK = { cli: 0, jam: 1, "test-failed": 2, setup: 3, design: 4, "test-running": 5, "test-waiting": 6, "test-passed": 7 };
 // A merge test's state: a task's `merge_test` ("waiting", "testing", "passed" or "<branch> fails its
 // tests") or the `state` of a branch's ("waiting", "running", "passed", "failed").
 const testState = (s) => (s === "testing" || s === "running" ? "running" : s === "passed" ? "passed"
@@ -2031,7 +2032,7 @@ export default class Queue extends View {
           .child("Cache-write cost may be too low: some cache writes did not say which are kept for 1 hour")));
     };
 
-    // The notices (version, jam, slot setup, merge tests): { rank, key, short (its part of the folded
+    // The notices (version, jam, slot setup, design notes, merge tests): { rank, key, short (its part of the folded
     // line), color, body }, the most urgent first.
     const named = (f) => (this.mode === "all" ? `${this.name(f)}: ` : "");
     const notice = (key) => v_flex().id(key).flex_none().px(10).py(5).gap(2).rounded(6).text_size(11.5).line_height("16px");
@@ -2067,6 +2068,12 @@ export default class Queue extends View {
             .child(div().font_semibold().text_color(t.ansi3).whitespace_normal().child(`⚠ ${named(f)}Slots not set up on ${m.machine}`))
             .children((m.slots ?? []).map((s, i) => div().id(`setup-${f}-${m.machine}-${i}`).whitespace_normal().child(`${s.slot}: ${s.why}`)))
             .child(div().text_color(t.muted).whitespace_normal().child(`Run: ${m.command}`)) });
+      }
+      // Decision 289: why the design notes of the project are not watched.
+      const design = data.project?.design_notes_warning;
+      if (design) {
+        list.push({ rank: NOTICE_RANK.design, short: `${named(f)}design notes not watched`, color: t.ansi3,
+          body: notice(`design-${f}`).bg(t.ansi3 + "1f").text_color(t.ansi3).whitespace_normal().child(`⚠ ${named(f)}${design.text}`) });
       }
       // Decision 208: the last merge test of each integration branch itself.
       for (const test of data.merge_test ?? []) {

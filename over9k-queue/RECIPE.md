@@ -66,8 +66,9 @@ a 10px radius. Colours are theme names.
 - **Notices**, under the header, in one box with a 1px border of the most urgent
   one's colour, the most urgent first: an `aq` of another version, a jammed queue,
   a failed merge test, slots that are not set up (each slot, why, and the command
-  to run; on an `ansi3` tint), then the other merge tests (branch, commit, state; a
-  green dot while it runs). A failed merge test is on an `ansi1` tint with the file
+  to run; on an `ansi3` tint), design notes that are not watched (decision 289: the
+  `text` of `project.design_notes_warning`, on an `ansi3` tint; gone once aq gives no
+  warning), then the other merge tests (branch, commit, state; a green dot while it runs). A failed merge test is on an `ansi1` tint with the file
   of its output. One notice shows as it is. More than one fold into one line, "3
   notices: …", which a click opens and closes; the panel keeps that choice while it
   runs. Open, the box scrolls past 240px.
