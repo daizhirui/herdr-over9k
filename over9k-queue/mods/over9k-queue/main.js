@@ -270,6 +270,15 @@ const agentLabel = (a) => {
   return details ? `${a.terminal} (${details})` : a.terminal;
 };
 const sessionText = (a) => `${SESSION_NAMES[a.agent] ?? a.agent} ${agentLabel(a)}${a.kept ? " (kept)" : ""}`;
+function testProgress(progress) {
+  const parts = [`${progress.completed}/${progress.total} cases`,
+    progress.percent != null && `${Math.round(progress.percent)}%`,
+    `${Math.round(progress.elapsed_seconds)}s elapsed`,
+    progress.remaining_seconds != null && `${Math.round(progress.remaining_seconds)}s remaining`];
+  return v_flex().text_size(10.5)
+    .child(div().whitespace_normal().child(parts.filter(Boolean).join(" · ")))
+    .when(Boolean(progress.current), (el) => el.child(div().truncate().tooltip(progress.current).child(progress.current)));
+}
 const stageText = (s) => (s.round > 1 ? `${s.name} ×${s.round}` : s.name);
 // Line 1 of a set with stages: [name, text], those that are there; the slot as its folder's name.
 function setParts(set) {
@@ -1324,6 +1333,7 @@ export default class Queue extends View {
         .when(Boolean(set.held), (el) => el.child(heldMark(set, key)))
         .children(after))
       .child(h_flex().id(`set-stages-${key}`).flex_wrap().gap(3).items_center().children(set.stages.map((s) => step(key, s))))
+      .children(set.stages.filter((s) => s.progress).map((s) => testProgress(s.progress)))
       .when(set.agents?.length > 0, (el) => el.child(h_flex().flex_wrap().gap(2).children(set.agents.map((a) =>
         link(`session-${key}-${a.agent}`, sessionText(a), () => this.goTerminal(a.terminal))))))
       .when(set.launches?.length > 0, (el) => el.child(v_flex().gap(2).children(set.launches.map((a) =>
@@ -1468,6 +1478,7 @@ export default class Queue extends View {
           .when(this.mode === "all", (el) => el.child(div().flex_none().max_w(90).truncate().text_size(10.5).text_color(t.muted).when(Boolean(r.project?.path), (name) => name.tooltip(r.project.path)).child(this.name(folder)))))
         .when(task.status === "blocked", (el) => el.child(div().id(`why-${key}`).px(8).pb(5).pl(30).text_size(11.5).line_height("16px")
           .text_color(reasonOf(task) ? t.ansi3 : t.dim).whitespace_normal().child(reasonOf(task) || "no reason given")))
+        .when(!r.staged && Boolean(task.merge_test_progress), (el) => el.child(testProgress(task.merge_test_progress)))
         .when(opened, (el) => el.child(detail(r, key)))
         // A command that failed: its error output, under the row.
         .when(Boolean(err), (el) => el.child(div().mx(8).mb(6).px(8).py(5).rounded(6).bg(t.ansi1 + "1f").text_size(11.5)
@@ -1819,6 +1830,7 @@ export default class Queue extends View {
               .when(state === "running", (el) => el.child(dot()))
               .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(`${named(f)}merge test · ${test.branch} @${shortId(test.commit)}`))
               .child(div().flex_none().text_color(testColor(state)).child(String(test.state))))
+            .when(Boolean(test.progress), (el) => el.child(testProgress(test.progress)))
             .when(state === "failed" && Boolean(test.output), (el) => el.child(div().text_size(10.5).text_color(t.dim).whitespace_normal().child(`output: ${test.output}`))) });
       }
       return list;
