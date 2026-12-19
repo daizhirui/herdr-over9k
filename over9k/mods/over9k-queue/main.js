@@ -390,7 +390,8 @@ function sessionMatch(projects, machine, folder) {
 // Why a task is in its state: `reason` of `aq status --json`; an aq whose status has none still
 // gives a blocked task's `blocked_reason`. null: nothing to show.
 function reasonOf(task) {
-  const text = task.merge_error || task.reason || (task.status === "blocked" ? task.blocked_reason : null);
+  const mergeStop = task.status === "verified" && task.role === "impl" && !task.merge_conflict && task.merge_error;
+  const text = mergeStop || task.reason || (task.status === "blocked" ? task.blocked_reason : null);
   return typeof text === "string" && text.trim() ? text : null;
 }
 // Decision 217: the keys ("folder|id") of the graph rows the search text matches, in the order the
