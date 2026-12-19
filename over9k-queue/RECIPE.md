@@ -109,8 +109,8 @@ a 10px radius. Colours are theme names.
   view is at, of how many) at its right. The rows that match are tinted `accent`,
   the one the view is at more strongly. With no match a line says so, and while
   "All tasks" is off it names that switch.
-- **"此项目没有队列"** when the project you're in has no `.aq_config/00-queue.user.toml`.
-- **"这个队列还没启动过"** when it has that file and no `.aq_config/merged.json` yet
+- **"此项目没有队列"** when the project you're in has no `.aq/00-queue.user.toml`.
+- **"这个队列还没启动过"** when it has that file and no `.aq/merged.json` yet
   (in All, one line per such project).
 - **Cards per day**, folded (with a chevron), above Usage by role: the last 7 days
   as a stacked bar chart. One bar per day with its total above and its date (MM-DD)
@@ -144,13 +144,13 @@ a 10px radius. Colours are theme names.
   opened, and in the Graph the set's first card is selected. This happens once per
   set, so what you close or scroll afterwards stays. With no match the panel keeps
   the project it showed last (also over a restart), under the session line.
-- **A project has a queue** when it has `.aq_config/00-queue.user.toml`. The panel
+- **A project has a queue** when it has `.aq/00-queue.user.toml`. The panel
   runs `aq` with `AQ_PROJECT` set to the project. `aq` and `disk_watch` are found on
   the `PATH` of your shell (`$SHELL -c`), here and on other machines.
 - **Config values** (`daemon_machine`, whose entry in `machines` has `herdr` and
   `repo`, the machine and folder to run `aq` in; `aq_notes`, the full path of aq's notes
   folder, where `~` is this computer's home, or `vault` and `notes` in a config that has
-  no `aq_notes`) are read from `.aq_config/merged.json`, the merged
+  no `aq_notes`) are read from `.aq/merged.json`, the merged
   config that aq's daemon writes. The panel doesn't parse the TOML files. Until
   `merged.json` is there, the queue has not been started and no `aq` is run for it.
 - **What it shows** comes from `aq status --json` and `disk_watch check --json`.
@@ -223,7 +223,7 @@ a 10px radius. Colours are theme names.
 
 ## Watch out
 
-- The queue itself lives in the project (`aq`, `.aq_config/`); this mod
+- The queue itself lives in the project (`aq`, `.aq/`); this mod
   only shows it and runs `aq` commands. Without `aq` set up, it says so.
 - The project is the git repo's main checkout, so worktrees share one queue.
 - `--usage` runs `du` over the agent folders, so sizes are read only while the
@@ -234,8 +234,8 @@ a 10px radius. Colours are theme names.
 ## Done when
 
 - The panel docks on the right and shows the queue of the project you're in.
-- A project without `.aq_config/00-queue.user.toml` shows "此项目没有队列"; one with
-  it and no `.aq_config/merged.json` shows "这个队列还没启动过".
+- A project without `.aq/00-queue.user.toml` shows "此项目没有队列"; one with
+  it and no `.aq/merged.json` shows "这个队列还没启动过".
 - A proposed task shows in Needs you; Approve moves it on (as `aq status` shows).
 - A command that fails shows its error under the row.
 - The footer shows each machine's free space, and Start runs `aq queue ensure`.
