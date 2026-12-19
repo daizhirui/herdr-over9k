@@ -265,7 +265,11 @@ function layoutRows(shown) {
 // A set's sessions by the name `aq status` gives the agent.
 const SESSION_NAMES = { task_set_reviewer: "card reviewer", worker: "worker", reviewer: "code reviewer",
   review_verifier: "review-verifier", impl_verifier: "impl-verifier" };
-const sessionText = (a) => `${SESSION_NAMES[a.agent] ?? a.agent} ${a.terminal}${a.kept ? " (kept)" : ""}`;
+const agentLabel = (a) => {
+  const details = [a.coding_agent, a.model, a.effort].filter(Boolean).join(" ");
+  return details ? `${a.terminal} (${details})` : a.terminal;
+};
+const sessionText = (a) => `${SESSION_NAMES[a.agent] ?? a.agent} ${agentLabel(a)}${a.kept ? " (kept)" : ""}`;
 const stageText = (s) => (s.round > 1 ? `${s.name} ×${s.round}` : s.name);
 // Line 1 of a set with stages: [name, text], those that are there; the slot as its folder's name.
 function setParts(set) {
@@ -427,7 +431,7 @@ function machineLabel(task, project) {
 const AGENT_FIELDS = ["worker", "reviewer", "review_verifier", "impl_verifier", "analyst"];
 function agentOf(task) {
   const by = { running: ["worker"], rework: ["worker"], submitted: ["review_verifier", "reviewer"], reviewed: ["impl_verifier"], verified: ["analyst"] }[task.status] ?? [];
-  for (const k of by) if (task[k]) return { field: k, terminal: task[k] };
+  for (const k of by) if (task[k]) return { ...task.agents?.find((a) => a.agent === k), field: k, terminal: task[k] };
   return null;
 }
 // The card that resolves a merge conflict: resolved_by first, else a task of
@@ -1291,7 +1295,9 @@ export default class Queue extends View {
       .when(Boolean(set.slot), (el) => el.child(div().whitespace_normal().child(`slot ${set.slot}`)))
       .when(Boolean(set.branch), (el) => el.child(div().whitespace_normal().child(`branch ${set.branch}`)))
       .when(set.agents?.length > 0, (el) => el.child(h_flex().flex_wrap().gap(2).children(set.agents.map((a) =>
-        link(`set-agent-${key}-${a.agent}`, `${a.agent.replace(/_/g, " ")} (${a.terminal})`, () => this.goTerminal(a.terminal))))))
+        link(`set-agent-${key}-${a.agent}`, `${a.agent.replace(/_/g, " ")} (${agentLabel(a)})`, () => this.goTerminal(a.terminal))))))
+      .when(set.launches?.length > 0, (el) => el.child(v_flex().gap(2).children(set.launches.map((a) =>
+        div().text_color(t.muted).child(`Launch round ${a.round}: ${a.role} ${agentLabel(a)}`)))))
       .when(Boolean(set.waits), (el) => el.child(div().text_color(t.ansi3).whitespace_normal().child(`waits for: ${set.waits}`)));
     const setColor = (s) => ({ "merge conflict": [t.ansi1], "merge test failed": [t.ansi1], "review failed": [t.ansi1], waiting: [t.ansi3], proposed: [t.ansi3], "proposed-drop": [t.ansi3], passed: [t.muted], approved: [t.ansi4, "border"], verified: [t.ansi2, "border"] }[s] ?? [t.ansi4]);
     // A step of a set's strip: filled while running, passed or failed; grey when not reached.
@@ -1319,6 +1325,8 @@ export default class Queue extends View {
       .child(h_flex().id(`set-stages-${key}`).flex_wrap().gap(3).items_center().children(set.stages.map((s) => step(key, s))))
       .when(set.agents?.length > 0, (el) => el.child(h_flex().flex_wrap().gap(2).children(set.agents.map((a) =>
         link(`session-${key}-${a.agent}`, sessionText(a), () => this.goTerminal(a.terminal))))))
+      .when(set.launches?.length > 0, (el) => el.child(v_flex().gap(2).children(set.launches.map((a) =>
+        div().text_color(t.muted).child(`Launch round ${a.round}: ${a.role} ${agentLabel(a)}`)))))
       .when(Boolean(set.waits), (el) => el.child(div().text_size(10.5).text_color(t.ansi3).whitespace_normal().child(`waits for: ${set.waits}`)));
 
     // A row's marks: held, with why in the tooltip, and archived.
@@ -1397,7 +1405,7 @@ export default class Queue extends View {
             .children(files.map(([k, path]) => link(`file-${key}-${k}`, FILE_LABELS[k] ?? k, () => this.openInObsidian(path))))))
           .when(Boolean(agent) || Boolean(fail) || Boolean(cardReviewer), (el) => el.child(h_flex().flex_wrap().gap(2)
             .when(Boolean(cardReviewer), (el) => el.child(link(`card-reviewer-${key}`, `Go to card reviewer (${cardReviewer})`, () => this.goTerminal(cardReviewer))))
-            .when(Boolean(agent), (el) => el.child(link(`agent-${key}`, `Go to ${agent.field.replace("_", " ")} (${agent.terminal})`, () => this.goTerminal(agent.terminal))))
+            .when(Boolean(agent), (el) => el.child(link(`agent-${key}`, `Go to ${agent.field.replace("_", " ")} (${agentLabel(agent)})`, () => this.goTerminal(agent.terminal))))
             .when(Boolean(fail), (el) => el.child(link(`fail-${key}`, `Go to ${FAIL}${task.id}`, () => this.goTab(fail))))))
           .when(this.revertPlan?.key === key, (el) => el.child(v_flex().gap(1).px(8).py(5).rounded(6).bg(t.ansi1 + "1f").text_size(11.5).line_height("16px").text_color(t.ansi1)
             .child(div().child("Revert takes back:"))
