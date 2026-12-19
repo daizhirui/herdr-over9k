@@ -258,6 +258,9 @@ function groupOf(task, project, tasks = []) {
   if (s === "merged" || s === "dropped" || s === "reverted") return "done";
   return "active"; // approved, running, submitted, reviewed, rework
 }
+// Decision 323: a draft that design marked ready reads `ready`, wherever its status is shown. The status stays `draft`.
+const statusLabel = (status, ready) => status === "draft" && ready === true ? "ready" : status;
+const readyOf = (tasks, id) => tasks?.find((x) => x.id === id)?.ready;
 // Decision 235: a card design marked ready (`aq task ready`) that is in no task set yet.
 const isReady = (task) => task.ready === true && !task.set_id && task.status === "draft" && !task.to_review;
 // The task set of `aq status --json`'s `sets` the task is a card of, or null.
@@ -1734,8 +1737,8 @@ export default class Queue extends View {
           .when(Boolean(resolver), (el) => el.child(h_flex().flex_wrap().gap(4).items_center().text_size(11.5).text_color(t.muted)
             .child(div().child("Resolve card"))
             .child(resolver?.files?.card
-              ? noteLink(`resolver-${key}`, `${resolver.id}${resolver.status ? ` (${resolver.status})` : ""}`, r.folder, resolver, "card")
-              : div().text_color(t.foreground).child(`${resolver.id}${resolver.status ? ` (${resolver.status})` : ""}`))))
+              ? noteLink(`resolver-${key}`, `${resolver.id}${resolver.status ? ` (${statusLabel(resolver.status, resolver.ready)})` : ""}`, r.folder, resolver, "card")
+              : div().text_color(t.foreground).child(`${resolver.id}${resolver.status ? ` (${statusLabel(resolver.status, resolver.ready)})` : ""}`))))
           .when(files.length > 0, (el) => el.child(h_flex().flex_wrap().gap(2)
             .children(files.map(([k]) => noteLink(`file-${key}-${k}`, FILE_LABELS[k] ?? k, r.folder, task, k)))))
           .children(rolePills(`${r.folder}|${task.id}`, taskWorkers(task, set)))
@@ -1744,7 +1747,7 @@ export default class Queue extends View {
           .when(this.revertPlan?.key === key, (el) => el.child(v_flex().gap(1).px(8).py(5).rounded(6).bg(t.ansi1 + "1f").text_size(11.5).line_height("16px").text_color(t.ansi1)
             .child(div().child("Revert takes back:"))
             .children(this.revertPlan.plan.map((st, i) => div().id(`rv-${key}-${i}`).pl(8).whitespace_normal()
-              .child(`${st.how} ${st.id} (${st.status})${st.reason ? `: ${st.reason}` : ""}${st.how === "skip" && st.note ? ` [${st.note}]` : ""}`)))))
+              .child(`${st.how} ${st.id} (${statusLabel(st.status, readyOf(tasks, st.id))})${st.reason ? `: ${st.reason}` : ""}${st.how === "skip" && st.note ? ` [${st.note}]` : ""}`)))))
           .when(Boolean(why), (el) => el.child(div().id(`reason-${key}`).text_size(11.5).line_height("16px")
             .text_color(t.ansi3).whitespace_normal().child(why)))
           .when(acts.length > 0, (el) => el.child(h_flex().gap(6).items_center().children(acts)));
@@ -1780,7 +1783,7 @@ export default class Queue extends View {
           .when(!r.staged, (el) => el.child(badge(`${task.expedited ? "↑" : ""}${task.role ?? "?"}`)))
           .when(Boolean(r.staged && task.expedited), (el) => el.child(badge("↑")))
           .when(!r.staged && Boolean(machine), (el) => el.child(badge(machine)))
-          .child(badge(task.status ?? "?", ...statusColor(task.status)))
+          .child(badge(statusLabel(task.status, task.ready) ?? "?", ...statusColor(task.status)))
           .children(marksOf(task, key))
           .when(conflict, (el) => el.child(badge(mergeFailureText(task), t.ansi1)))
           .when(!r.staged && Boolean(task.merge_test), (el) => el.child(badge(`test: ${task.merge_test}`, testColor(testState(task.merge_test)))))
@@ -1908,7 +1911,7 @@ export default class Queue extends View {
           .on_click((_e, cx) => select(g.id, cx))
           .child(h_flex().flex_none().h(ROW).children(cells))
           .child(div().flex_none().text_size(11.5).text_color(t.dim).child(g.label ?? g.id))
-          .child(badge(g.status ?? "?", ...statusColor(g.status))))
+          .child(badge(statusLabel(g.status, readyOf(this.projects[folder]?.data?.tasks, g.id)) ?? "?", ...statusColor(g.status))))
           .child(title(g.id, g.title || g.id)));
       }
       // The set's box: its sides are drawn line by line, beside the lanes.
@@ -1927,7 +1930,7 @@ export default class Queue extends View {
           .hover((s) => s.bg(t.hover))
           .on_click((_e, cx) => select(c.id, cx))
           .child(div().flex_none().text_size(11.5).text_color(t.dim).child(c.id))
-          .child(badge(c.status ?? "?", ...statusColor(c.status))))
+          .child(badge(statusLabel(c.status, readyOf(this.projects[folder]?.data?.tasks, c.id)) ?? "?", ...statusColor(c.status))))
           .child(title(c.id, c.title || c.id));
         return h_flex().w_full().flex_none().gap(6).child(past()).child(line);
       });
@@ -1958,7 +1961,7 @@ export default class Queue extends View {
               .child(h_flex().min_h(28).px(8).gap(7).items_center()
                 .child(div().flex_none().text_size(11.5).text_color(t.dim).child(g.label ?? g.id))
                 .child(div().flex_1().min_w(0).truncate().text_size(12.5).child(g.title || g.id))
-                .child(badge(g.status ?? "?", ...statusColor(g.status)))
+                .child(badge(statusLabel(g.status, readyOf(tasks, g.id)) ?? "?", ...statusColor(g.status)))
                 .children(marksOf(task, `graph|${key}`))
                 .when(Boolean(task.merge_test), (el) => el.child(badge(`test: ${task.merge_test}`, testColor(testState(task.merge_test))))))
               .when(task.status === "blocked", (el) => el.child(div().px(8).pb(5).pl(30).text_size(11.5).line_height("16px")
@@ -2156,7 +2159,7 @@ export default class Queue extends View {
             .children((jam.roots ?? []).map((root, i) => {
               const task = (tasks ?? []).find((x) => x.id === root.task);
               return div().id(`jam-${f}-${i}`).whitespace_normal().text_color(t.foreground)
-                .child(`${task ? shownId(task) : root.task} · ${root.status} · holds up ${root.count}${root.holds?.length ? ` (${root.holds.join(", ")})` : ""} · ${root.release}`);
+                .child(`${task ? shownId(task) : root.task} · ${statusLabel(root.status, task?.ready)} · holds up ${root.count}${root.holds?.length ? ` (${root.holds.join(", ")})` : ""} · ${root.release}`);
             })) });
       }
       // Decision 202: each machine with slots that are not set up, why, and the command to run.
