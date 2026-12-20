@@ -2,7 +2,7 @@
 // the panel-body stack, id "queue"; over9k-tabs and over9k-pane have its button).
 // Design note: queue_panel.zh (2.1–2.4).
 // The panel is only a face for `aq`: every change of state is an `aq` command
-// (task approve, task reject, task keep, queue ensure), run with AQ_PROJECT set to the project; it never
+// (task approve, task reject, queue ensure), run with AQ_PROJECT set to the project; it never
 // writes a task file. `aq` and `disk_watch` are found on the PATH of the user's shell,
 // here and on other machines (decision 182). What it shows comes from
 // `aq status --json` and `disk_watch check --json`
@@ -87,7 +87,7 @@
 // Revert (decision 145): an opened merged task, or verified exp task, has it. It runs
 // `aq task revert <id> --list --json` and shows the list of what would be taken back; Confirm then
 // runs `aq task revert <id> --yes`.
-// User-only buttons (approve, reject, keep, drop, revert, the auto_ready / auto_impl / auto_decide / auto_merge /
+// User-only buttons (approve, reject, merge, drop, revert, the auto_ready / auto_impl / auto_decide / auto_merge /
 // merge_test / max-hours / auto_messages switches, Send, Dismiss, Start, and the goal's: saving Set or Edit, Resume and
 // Cancel goal) need an admin grant (decisions 66–72): with none that is still
 // valid, the panel first asks for the aq password in a box in the header (shown
@@ -223,7 +223,7 @@ const runningOf = (r) => {
   return r?.code === 0 && said === "running" ? true : r?.code === 1 && said === "not running" ? false : undefined;
 };
 
-// Where each state shows. A verified impl task waits for Keep only when the
+// Where each state shows. A verified impl task waits for Merge only when the
 // project doesn't merge on its own (auto_merge off); exp tasks end at verified,
 // review and analysis tasks at reviewed (decision 222).
 const GROUPS = [
@@ -718,6 +718,7 @@ export default class Queue extends View {
     this.ask = null; // the open password box: { folder, run, id, busy, at: the header line it is under, or null }
     this.askSeq = 0;
     this.revertPlan = null; // a Revert's list, waiting for Confirm: { key, folder, id, plan }
+    this.mergeAsked = null; // a set's Merge, waiting for Confirm: "folder|id|cards"
     this.passwordMsg = null; // aq's error output, under the password box
     this.password = InputState.new({ placeholder: "aq password" });
     this.password.set_masked(true); // drawn as dots
@@ -887,7 +888,7 @@ export default class Queue extends View {
     const card = set?.cards?.[0];
     if (!card) return;
     const one = set.cards.length === 1;
-    if (one) { this.open = `${folder}|${card}`; this.revertPlan = null; }
+    if (one) { this.open = `${folder}|${card}`; this.revertPlan = null; this.mergeAsked = null; }
     this.graphOpen = { ...this.graphOpen, [folder]: card };
     this.scrollTo = { list: `${folder}|${one ? card : set.id}`, graph: `${folder}|${card}` };
   }
@@ -1647,17 +1648,32 @@ export default class Queue extends View {
         return [button(`revert-${id}`, "Revert", (cx) => this.revertList(folder, id, cx), t.ansi1)];
       }
       if (task.status === "proposed") return [
-        button(`approve-${id}`, "Approve", (cx) => this.act(folder, id, ["task", "approve", id], cx), t.accent),
+        button(`approve-${id}`, "Approve", (cx) => this.act(folder, id, ["task", "approve", id, "--expect", "proposed"], cx), t.accent),
         Input.new(this.reason).flex_1().min_w(80).h(22).px(6).rounded(5).bg(t.raised).text_size(11.5).text_color(t.foreground),
         button(`reject-${id}`, "Reject", (cx) => { const why = this.reason.value().trim(); this.act(folder, id, ["task", "reject", id, ...(why ? [why] : [])], cx); }),
       ];
       if (task.status === "proposed-drop") return [
-        button(`drop-${id}`, "Drop", (cx) => this.act(folder, id, ["task", "approve", id], cx), t.ansi1),
+        button(`drop-${id}`, "Drop", (cx) => this.act(folder, id, ["task", "approve", id, "--expect", "proposed-drop"], cx), t.ansi1),
         button(`undrop-${id}`, "Keep the task", (cx) => this.act(folder, id, ["task", "reject", id], cx)),
       ];
-      if (task.status === "verified" && task.role === "impl" && (!project?.auto_merge || task.merge_error) && !task.merge_conflict) return [
-        button(`keep-${id}`, "Keep", (cx) => this.act(folder, id, ["task", "keep", id], cx), t.accent),
-      ];
+      if (task.status === "verified" && task.role === "impl" && (!project?.auto_merge || task.merge_error) && !task.merge_conflict) {
+        const merge = (cx) => this.act(folder, id, ["task", "approve", id, "--expect", "verified"], cx);
+        const data = this.projects[folder]?.data, set = setOf(data, task);
+        if (!set) return [button(`merge-${id}`, "Merge", merge, t.accent)];
+        // The whole set merges (decision 377): offered once every card of it is verified, and confirmed by name. A set
+        // whose cards change asks again.
+        const gone = new Set((data.tasks ?? []).filter(isOver).map((x) => x.id));
+        const cards = set.cards.filter((card) => !gone.has(card));
+        if ((data.tasks ?? []).some((x) => cards.includes(x.id) && x.status !== "verified")) return [];
+        const asked = `${folder}|${id}|${cards.join(",")}`;
+        if (this.mergeAsked !== asked) return [button(`merge-${id}`, "Merge", () => { this.mergeAsked = asked; }, t.accent)];
+        return [
+          div().text_size(11.5).text_color(t.muted).whitespace_normal()
+            .child(`Merge merges the whole task set ${set.id}: ${cards.join(", ")}`),
+          button(`merge-yes-${id}`, "Confirm merge", (cx) => { this.mergeAsked = null; merge(cx); }, t.accent),
+          button(`merge-no-${id}`, "Cancel", () => { this.mergeAsked = null; }),
+        ];
+      }
       return [];
     };
 
@@ -1734,7 +1750,7 @@ export default class Queue extends View {
       return marked(v_flex().id(`row-${key}`).rounded(8).when(opened, (el) => el.bg(t.raised))
         .child(h_flex().id(`head-${key}`).min_h(28).px(8).gap(7).items_center().rounded(8).cursor_pointer()
           .hover((s) => s.bg(t.hover))
-          .on_click((_e, cx) => { this.open = opened ? null : key; this.revertPlan = null; cx.notify(); })
+          .on_click((_e, cx) => { this.open = opened ? null : key; this.revertPlan = null; this.mergeAsked = null; cx.notify(); })
           .child(div().flex_none().text_size(11.5).text_color(t.dim).child(shownId(task)))
           .child(div().flex_1().min_w(0).truncate().text_size(12.5).child(task.title || task.id))
           .when(!r.staged && Boolean(task.set_review_state) && task.set_review_round != null, (el) => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child(`round ${task.set_review_round}`)))
