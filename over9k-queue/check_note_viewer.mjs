@@ -71,7 +71,7 @@ const status = (p) => ({
   ],
 });
 
-const host = { files, denied: new Set(), manual: false, pending: [], reads: [], watches: [], execs: [], ran: [], overlays: [], closed: [],
+const host = { files, denied: new Set(), manual: false, rendering: false, pending: [], reads: [], watches: [], execs: [], ran: [], overlays: [], closed: [],
   openCodes: [], shared: { "projects.pinned": projects.map((p) => p.folder) }, props: {} };
 const bundled = JSON.parse(readFileSync(new URL("../over9k/layouts/over9k.json", import.meta.url), "utf8"));
 const find = (node, id) => (node.id === id ? node : (node.children ?? []).map((c) => find(c, id)).find(Boolean));
@@ -102,7 +102,11 @@ const modules = {
         value: () => value, set_value: (v) => { value = v; }, focus() {}, set_masked() {} };
     } },
     Input: { new: () => element() },
-    ScrollHandle: { new: () => ({ y: 0, items: [], offset() { return { x: 0, y: this.y }; }, scroll_to_item(i) { this.items.push(i); } }) },
+    // Herdr refuses a new handle while a view renders.
+    ScrollHandle: { new: () => {
+      assert.ok(!host.rendering, "ScrollHandle.new() during render");
+      return { y: 0, items: [], offset() { return { x: 0, y: this.y }; }, scroll_to_item(i) { this.items.push(i); } };
+    } },
   },
   herdr: {
     theme: () => new Proxy({}, { get: (_t, k) => String(k) }),
@@ -193,7 +197,14 @@ function copy(props = {}) {
   const view = new Queue();
   view.init({}, cx);
   host.props = {};
-  const render = () => view.render(cx);
+  const render = () => {
+    host.rendering = true;
+    try {
+      return view.render(cx);
+    } finally {
+      host.rendering = false;
+    }
+  };
   const byId = (id) => all(render()).find((node) => node.key === id);
   const click = async (id) => {
     const node = byId(id);
@@ -613,6 +624,124 @@ assert.deepEqual(await opened(), [["open", [url]]]);
 host.openCodes = [1, 1];
 assert.deepEqual(await opened(), [["open", [url]], ["xdg-open", [url]], ["open", [shown]]]);
 assert.equal(host.ran.filter(([name]) => name.startsWith("terminal.") || name === "pane.close" || name === "pane.split").length, 0);
+await dismiss.Close();
+
+// A file's two handles are made when it is selected. Each view of each file of each project keeps
+// its own over tabs, the Source switch and refreshes, and the Queue list keeps its offset.
+const refresh = async (p, kind) => {
+  const path = notePath(p.local, kind);
+  host.files.set(path, `${host.files.get(path)}\nrefreshed`);
+  await reader.tick(2000);
+  assert.ok(shownText().includes("refreshed"), path);
+};
+const assertAt = (kept, y) => {
+  assert.equal(handle(), kept);
+  assert.equal(handle().y, y);
+};
+listHandle().y = 512;
+const scrolled = [];
+for (const [i, [p, kind]] of [[alpha, "review"], [beta, "review"], [alpha, "verify"], [beta, "verify"]].entries()) {
+  await openFrom(p, kind);
+  reader.render();
+  const renderedView = handle();
+  renderedView.y = 10 + i;
+  await reader.click("note-source");
+  const linesView = handle();
+  linesView.y = 20 + i;
+  await reader.click("note-source");
+  assertAt(renderedView, 10 + i);
+  scrolled.push({ p, kind, renderedView, linesView, i });
+}
+assert.equal(new Set(scrolled.flatMap((x) => [x.renderedView, x.linesView])).size, 2 * scrolled.length);
+for (const { p, kind, renderedView, linesView, i } of scrolled) {
+  await openFrom(p, kind === "review" ? "verify" : "review");
+  await reader.click(`note-tab-${kind}`);
+  assertShows(p, kind);
+  await refresh(p, kind);
+  assertAt(renderedView, 10 + i);
+  await reader.click("note-source");
+  await refresh(p, kind);
+  assertAt(linesView, 20 + i);
+  await reader.click("note-source");
+  assertAt(renderedView, 10 + i);
+}
+assert.equal(listHandle().y, 512);
+
+// A search that was on screen comes back at its match. One left while its file was loading was
+// never on screen, so it goes to the first match, although the lines handle was there.
+const [alphaReview, , , betaVerify] = scrolled;
+await openFrom(alpha, "review");
+search.set_value("needle");
+search.emit("change", reader.cx);
+reader.render();
+await reader.click("note-next");
+reader.render();
+assertAt(alphaReview.linesView, 20);
+assert.equal(handle().items.at(-1), hits[1]);
+const alphaScrolls = handle().items.length;
+const betaScrolls = betaVerify.linesView.items.length;
+host.manual = true;
+await openFrom(beta, "verify");
+assert.equal(state().key, "note-loading");
+assert.equal(texts().length, 0);
+await openFrom(alpha, "review");
+const [leftRead, returnRead] = taken();
+await answer(leftRead, "a stale reply");
+assert.equal(state().key, "note-loading");
+assert.equal(texts().length, 0);
+await answer(returnRead, host.files.get(returnRead.path));
+host.manual = false;
+const assertAlphaAtMatch = () => {
+  assert.equal(words(reader.byId("note-count")), "2/3");
+  assertAt(alphaReview.linesView, 20);
+  assert.equal(handle().items.length, alphaScrolls);
+};
+assertAlphaAtMatch();
+await refresh(alpha, "review");
+assertAlphaAtMatch();
+await reader.click("note-source");
+assertAlphaAtMatch();
+await reader.click("note-source");
+await openFrom(beta, "verify");
+assert.equal(words(reader.byId("note-count")), "1/3");
+assertAt(betaVerify.linesView, 23);
+assert.deepEqual(handle().items.slice(betaScrolls), [hits[0]]);
+// Source and the arrows pressed while a file loads do not lose the match it was left at.
+await openFrom(alpha, "review");
+reader.render();
+host.manual = true;
+await openFrom(beta, "verify");
+await openFrom(alpha, "review");
+await reader.click("note-source");
+await reader.click("note-source");
+await openFrom(beta, "verify");
+host.manual = false;
+for (const read of taken()) await answer(read, host.files.get(read.path));
+await openFrom(alpha, "review");
+assertAlphaAtMatch();
+search.set_value("");
+search.emit("change", reader.cx);
+
+// A new copy takes the open request in init. Its first read is slow and empty, then fails.
+await openFrom(beta, "verify");
+reader.close();
+const firstPath = notePath(beta.local, "verify");
+host.manual = true;
+reader = copy({ view: "reader" });
+assert.equal(state().key, "note-loading");
+const [firstRead] = taken();
+await answer(firstRead, "");
+assert.equal(state().key, "note-empty");
+host.manual = false;
+host.denied.add(firstPath);
+await reader.tick(2000);
+assert.equal(state().key, "note-error");
+assert.match(words(state()), /Access denied/);
+host.denied.delete(firstPath);
+await reader.tick(2000);
+// The two front matter delimiters show as a code fence.
+assert.equal(shownText(), body(beta, "verify").replace("---\n", "~~~~yaml\n").replace("\n---", "\n~~~~") + "\nrefreshed\nrefreshed");
+assert.ok(handle());
 await dismiss.Close();
 
 // A layout without a reader block: the reader is a window of its own; the layout is not touched.

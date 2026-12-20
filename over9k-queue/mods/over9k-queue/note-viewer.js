@@ -146,7 +146,7 @@ export class NoteReader {
     this.watching = null;
     this.source = false; // the Source switch: the file's lines as they are
     this.at = 0; // the match the view is at
-    this.searches = new Map(); // "folder\npath" -> { query, at }: the search as the file was left
+    this.searches = new Map(); // "folder\npath" -> { query, at }: the search as the file's lines last showed it
     this.scrollPending = false;
     this.handles = new Map(); // "folder\npath\nrendered|lines" -> ScrollHandle: each keeps its position
     this.handle = cx.focus_handle();
@@ -181,12 +181,22 @@ export class NoteReader {
     // Back to a file under the same search: the same match, and the view stays where it was.
     // Else the view goes to the first match.
     const left = this.searches.get(key), query = this.query.value();
-    const back = left?.query === query && this.handles.has(`${key}\nlines`);
+    const back = left?.query === query;
     this.at = back ? left.at : 0;
     this.scrollPending = Boolean(query) && !back;
+    this.prepareScroll();
     this.watch(cx);
     this.read(cx);
     cx.notify();
+  }
+
+  // The file's two scroll handles. Herdr refuses ScrollHandle.new() during render, so they are
+  // made when the file is selected.
+  prepareScroll() {
+    for (const view of ["rendered", "lines"]) {
+      const key = `${this.key}\n${view}`;
+      if (!this.handles.has(key)) this.handles.set(key, ScrollHandle.new());
+    }
   }
 
   // Forgets the file on screen: its watch is released and a read of it in flight is stale.
@@ -194,7 +204,6 @@ export class NoteReader {
     this.watching?.cancel?.();
     this.watching = null;
     this.readSeq++;
-    if (this.key) this.searches.set(this.key, { query: this.query.value(), at: this.at });
     this.key = null;
     this.path = null;
     this.text = null;
@@ -272,12 +281,6 @@ export class NoteReader {
     if (this.props.overlay && note?.open && note.token === this.props.token) setShared(NOTE, { ...note, open: false });
   }
 
-  scrollOf(view) {
-    const key = `${this.key}\n${view}`;
-    if (!this.handles.has(key)) this.handles.set(key, ScrollHandle.new());
-    return this.handles.get(key);
-  }
-
   // The file's text: rendered, or its lines while the reader searches or shows the source.
   body(text, error, matches, lines) {
     const t = theme();
@@ -286,7 +289,7 @@ export class NoteReader {
     if (text == null) return state("note-loading", "Loading…", t.dim);
     if (text === "") return state("note-empty", "This note is empty.", t.dim);
     const view = this.query.value() || this.source ? "lines" : "rendered";
-    const scroll = this.scrollOf(view);
+    const scroll = this.handles.get(`${this.key}\n${view}`);
     const area = v_flex().id(`note-scroll-${this.key}-${view}`).flex_1().min_h(0).overflow_y_scrollbar().track_scroll(scroll).px(14).py(10);
     if (view === "rendered") {
       return area.child(div().flex_none().w_full()
@@ -296,6 +299,7 @@ export class NoteReader {
       scroll.scroll_to_item(matches[this.at].line);
       this.scrollPending = false;
     }
+    this.searches.set(this.key, { query: this.query.value(), at: this.at });
     return area.children(lines.map((line, i) => {
       if (!line) return div().flex_none().h(18);
       const { markdown, at } = literalLine(line);
@@ -350,7 +354,7 @@ export class NoteReader {
           .child(div().id("note-count").flex_none().text_size(10.5).text_color(t.dim).child(matches.length ? `${this.at + 1}/${matches.length}` : "no match"))
           .child(button("note-previous", "↑", (cx) => this.step(-1, cx)))
           .child(button("note-next", "↓", (cx) => this.step(1, cx))))
-        .child(button("note-source", this.source ? "Rendered" : "Source", () => { this.source = !this.source; this.scrollPending = true; })))
+        .child(button("note-source", this.source ? "Rendered" : "Source", () => { this.source = !this.source; })))
       .child(v_flex().id("note-body").flex_1().min_h(0).on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .child(this.body(text, error, matches, lines)));
   }
