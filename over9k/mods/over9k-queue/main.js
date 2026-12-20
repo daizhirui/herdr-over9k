@@ -4,10 +4,16 @@
 // The panel is only a face for `aq`: every change of state is an `aq` command
 // (task approve, task reject, queue ensure), run with AQ_PROJECT set to the project; it never
 // writes a task file. `aq` and `disk_watch` are found on the PATH of the user's shell,
-// here and on other machines (decision 182). What it shows comes from
-// `aq status --json` and `disk_watch check --json`
+// here and on other machines (decision 182). What it shows comes from the summary
+// `aq status --json`, the unfinished rows `aq task ls --json` and `aq task-set ls --json`
+// (decision 368) and `disk_watch check --json`
 // (never from text meant for people), read again whenever the notes vault's
 // tasks/, results/ or review/ change (watchFolder), and every 30s.
+// On demand (decision 369), only while it shows: the completed rows (`aq task ls --done --json`,
+// while Done is open), the texts of the waiting messages (`aq messages inbox --json`), the answered
+// questions (`aq status --answered --json`) and the row of a completed task picked in the graph
+// (`aq task info <id> --json`). Folding Done or showing another project drops the rows, and an
+// answer asked before that is dropped. Done says how many are completed also while folded.
 // Two tabs: the project you're in (the first of its worktree, its repo's main checkout and
 // the repo's other worktrees that has `.aq/00-queue.user.toml`), and All (the sidebar's pinned projects that have one,
 // and the one you're in; each row names its project). In a space on another computer, the one you're
@@ -22,7 +28,7 @@
 // card reviewer of a task in a card review too, `set_review_terminal`), its FAIL-<id> tab and
 // the buttons its state allows. A command that fails shows its error output under the row.
 // A row, opened or not, marks a held task (`held`, why in the tooltip) and an archived one
-// (`archived`; in the graph with "All tasks" on, an ended task that `status` does not list).
+// (`archived`, in the graph too: its rows say which are).
 // Task sets (design agent_workflow.zh 2.23, decisions 221, 235): a set of `sets` of `aq status --json`
 // with more than one card is a group and its cards show only there. A one-card set shows in its card's opened row. A set with `stages` (queue_panel.zh 2.3
 // item 8): line 1 `<id> · kind · machine · slot folder · branch · n cards` and its state; the stages as
@@ -152,7 +158,7 @@ const MERGED = ".aq/merged.json"; // the merged config, written by aq once the q
 const viaShell = (name) => `exec "\${SHELL:-/bin/sh}" -c '${name} "$@"' ${name} "$@"`;
 const AQ = viaShell("aq");
 const DISK_WATCH = viaShell("disk_watch");
-const CLI = 3; // the version of aq's commands this panel is written for (`cli` of `aq status --json`, decision 196)
+const CLI = 4; // the version of aq's commands this panel is written for (`cli` of `aq status --json`, decision 196)
 const DESIGN_TERMINAL = "design-terminal";
 const USAGE_TIMEOUT = 300000; // `--usage` runs du over the agent folders
 const PASSWORD_TIMEOUT = 60000; // the password box closes after this long with no input (decision 70)
@@ -255,9 +261,15 @@ const statusLabel = (status, ready) => status === "draft" && ready === true ? "r
 const readyOf = (tasks, id) => tasks?.find((x) => x.id === id)?.ready;
 // Decision 235: a card design marked ready (`aq task ready`) that is in no task set yet.
 const isReady = (task) => task.ready === true && !task.set_id && task.status === "draft";
-// The task set of `aq status --json`'s `sets` the task is a card of, or null.
+// The task set of the `sets` of `aq task-set ls --json` the task is a card of, or null.
 const setOf = (data, task) => data?.sets?.find((s) => s.id === task.set_id && s.cards?.includes(task.id)) ?? null;
-// Where the list's rows go, from [[folder, aq status --json]]: a set with more than one card takes
+// The rows of the lists with those asked on demand; a row of the lists is the newer one.
+function withRows(tasks, asked) {
+  if (!asked?.length) return tasks ?? [];
+  const seen = new Set((tasks ?? []).map((x) => x.id));
+  return [...(tasks ?? []), ...asked.filter((x) => !seen.has(x.id) && seen.add(x.id))];
+}
+// Where the list's rows go, from [[folder, data]] (`aq status --json` with `tasks` and `sets`): a set with more than one card takes
 // its cards, a ready card goes to
 // Ready, any other to the group of its state. { groups: {key: rows}, ready: rows, sets: [{ folder, set, rows }] }
 function layoutRows(shown) {
@@ -355,10 +367,6 @@ function goalLine(goal, now = new Date()) {
     every: `every ${goal.interval_min} min · last reminded ${fmtClock(goal.last_kick, now) || "never"}`,
   };
 }
-// The graph's rows carry no `archived`. With "All tasks" on (`all`), an ended task that `tasks` of
-// `aq status --json` does not list is an archived one: status, asked without --all, lists the others.
-const ENDED_STATES = new Set(["merged", "dropped", "reverted", "verified", "reviewed"]);
-const archivedRow = (row, tasks, all) => Boolean(all) && ENDED_STATES.has(row.status) && !tasks.some((x) => x.id === row.id);
 // A commit as `aq status` gives it, short.
 const shortId = (commit) => String(commit ?? "").slice(0, 8);
 // An ISO time as this computer's MM-DD HH:MM; anything else as it is; "" for none.
@@ -428,17 +436,24 @@ function taskFacts(task) {
 // Decision 146: a task of a task set shows as <set_id>-<task_id>; commands still take the task id.
 const shownId = (task) => (task.set_id ? `${task.set_id}-${task.id}` : task.id);
 // Decision 213: the messages that wait for the user to send them to design, by kind in the order aq gives
-// them: { count, sent, kinds: [[kind, messages]] }. null: this aq's status has no `messages`.
-function messagesOf(data) {
+// them: { count, sent, kinds: [[kind, how many, messages]] }. The status counts them by kind; `texts` are the
+// waiting ones of `aq messages inbox --json`, null while they are not read. An aq without the summary has the
+// messages themselves in its status. null: this aq's status has no `messages`.
+function messagesOf(data, texts = null) {
   const waiting = data?.messages?.waiting;
-  if (!Array.isArray(waiting)) return null;
-  const kinds = new Map();
-  for (const m of waiting) {
+  if (!waiting || typeof waiting !== "object") return null;
+  const listed = Array.isArray(waiting) ? waiting : null;
+  const kinds = new Map(listed ? [] : Object.entries(waiting).map(([kind, n]) => [kind, [n, texts ? [] : null]]));
+  for (const m of listed ?? texts ?? []) {
     const kind = String(m?.kind ?? "?");
-    if (!kinds.has(kind)) kinds.set(kind, []);
-    kinds.get(kind).push(m);
+    if (!listed && !kinds.has(kind)) continue;
+    if (!kinds.has(kind)) kinds.set(kind, [0, []]);
+    const found = kinds.get(kind);
+    if (listed) found[0]++;
+    found[1].push(m);
   }
-  return { count: waiting.length, sent: data.messages.sent ?? 0, kinds: [...kinds] };
+  const rows = [...kinds].map(([kind, [n, list]]) => [kind, n, list]);
+  return { count: rows.reduce((sum, [, n]) => sum + n, 0), sent: data.messages.sent ?? 0, kinds: rows };
 }
 // The `aq queue goal` command that sets the goal: `text`, reminding design every `minutes`. A text that starts with "-"
 // goes after "--", so that aq does not take it for an option.
@@ -685,6 +700,11 @@ export default class Queue extends View {
     this.search.on("submit", (_e, cx) => { this.searchTo(nextMatch(this.searchFound(), this.searchAt)); cx.notify(); });
     this.graphOpen = {}; // folder -> id of the task selected in that project's graph (decision 169)
     this.doneOpen = false;
+    this.done = {}; // folder -> { rows } of `aq task ls --done --json`, or { error }; only while Done is open
+    this.doneSeq = 0; // folding, another project or a newer read makes an older one's answer stale
+    this.info = {}; // folder -> { id: row } of `aq task info`: the completed task picked in its graph
+    this.inbox = {}; // folder -> the waiting messages with their texts, while a kind of them is open
+    this.answered = {}; // folder -> the answered questions of the last day, while they show
     this.errors = {}; // "folder|id" -> a failed command's error output
     this.busy = new Set(); // "folder|id" while its command runs
     this.reason = InputState.new({ placeholder: "Reason (optional)" });
@@ -798,6 +818,7 @@ export default class Queue extends View {
     this.headerMsg = null;
     this.here = here;
     this.hereVersion++;
+    this.dropDone();
     if (here) try { localStorage.setItem("queue.here", here); } catch {}
     this.reload();
     cx.notify();
@@ -938,12 +959,21 @@ export default class Queue extends View {
       // With no merged.json the daemon's computer is not known either: no aq is run.
       if (texts[i] == null) { routes.delete(folder); next[folder] = { queue: false, unstarted: found[i] }; return; }
       try { await this.setRoute(folder, configs[i]); } catch (e) { next[folder] = { queue: true, error: String(e?.message ?? e) }; return; }
-      const r = await aq(folder, ["status", "--json"]).catch((e) => ({ code: -1, stderr: String(e) }));
-      const data = r?.code === 0 ? parse(r.stdout) : null;
-      if (data && routes.has(folder)) this.localizeNotes(data, configs[i]);
+      const read = async (args) => {
+        const r = await aq(folder, args).catch((e) => ({ code: -1, stderr: String(e) }));
+        return { data: r?.code === 0 ? parse(r.stdout) : null, failed: r };
+      };
+      let { data, failed } = await read(["status", "--json"]);
+      // The summary has no rows (decision 368). An aq from before it lists them in its status and has no `ls`.
+      if (data && !data.tasks) {
+        const [tasks, sets] = await Promise.all([read(["task", "ls", "--json"]), read(["task-set", "ls", "--json"])]);
+        if (tasks.data && sets.data) data = { ...data, tasks: tasks.data.tasks, sets: sets.data.sets };
+        else { failed = tasks.data ? sets.failed : tasks.failed; data = null; }
+      }
+      const paths = data && routes.has(folder) ? this.localizeNotes(data, configs[i]) : null;
       const herdr = Object.fromEntries(Object.entries(configs[i]?.machines ?? {}).filter(([, m]) => m?.herdr).map(([name, m]) => [name, m.herdr]));
       // readAt: what the times left in this status count from; checkedAt moves with each check of the daemon.
-      next[folder] = data ? { queue: true, data, herdr, readAt: Date.now(), checkedAt: Date.now() } : { queue: true, error: errText(r, "aq status failed") };
+      next[folder] = data ? { queue: true, data, herdr, paths, readAt: Date.now(), checkedAt: Date.now() } : { queue: true, error: errText(failed, "aq status failed") };
     }));
     if (version !== this.hereVersion || seq < this.loadedSeq) return;
     this.loadedSeq = seq; // not the last started: reads that overlap each other would then never show
@@ -954,7 +984,87 @@ export default class Queue extends View {
     cx.notify();
     if (this.roleOpen) cx.spawn(async (cx) => this.loadRoleUsage(cx));
     if (this.cardsOpen) cx.spawn(async (cx) => this.loadCardStats(cx));
+    if (this.doneOpen) cx.spawn(async (cx) => this.loadDone(cx));
+    if (this.openKinds.size) cx.spawn(async (cx) => this.loadInbox(cx));
+    if (this.answeredOpen) cx.spawn(async (cx) => this.loadAnswered(cx));
     if (this.view === "graph") await this.loadGraph(cx);
+  }
+
+  // --- on demand (decision 369): an answer is kept under its folder, so it cannot show under another project ---
+  // `aq <args>` of a project as JSON, or { error }.
+  async readJson(folder, args) {
+    const r = await aq(folder, args, { timeout: 30000 }).catch((e) => ({ code: -1, stderr: String(e) }));
+    const data = r?.code === 0 ? parse(r.stdout) : null;
+    return data ? { data } : { error: errText(r, `aq ${args.slice(0, 2).join(" ")} failed`) };
+  }
+  // The rows and files of a project on another computer, with this computer's paths.
+  localRows(folder, tasks) {
+    const paths = this.projects[folder]?.paths;
+    if (paths) this.localizeFiles(tasks, ...paths);
+    return tasks;
+  }
+  // Whether this folder's aq gives the summary: it has no completed rows and the lists' `done` count.
+  summed(folder) { return this.projects[folder]?.data?.done !== undefined; }
+
+  dropDone() {
+    this.doneSeq++;
+    this.done = {};
+  }
+  toggleDone(cx) {
+    this.doneOpen = !this.doneOpen;
+    if (!this.doneOpen) this.dropDone();
+    else cx.spawn(async (cx) => this.loadDone(cx));
+    cx.notify();
+  }
+  async loadDone(cx) {
+    if (!this.doneOpen || this.view !== "list" || checking()) return;
+    const seq = ++this.doneSeq;
+    const folders = this.shownFolders().filter((f) => this.summed(f));
+    const got = await Promise.all(folders.map(async (folder) => {
+      const { data, error } = await this.readJson(folder, ["task", "ls", "--done", "--json"]);
+      return [folder, data ? { rows: this.localRows(folder, data.tasks ?? []) } : { error }];
+    }));
+    if (seq !== this.doneSeq) return;
+    // a read that failed leaves the rows of before
+    this.done = Object.fromEntries(got.map(([f, x]) => [f, x.error && this.done[f]?.rows ? this.done[f] : x]));
+    this.pruneWorkers();
+    cx.notify();
+  }
+  async loadInbox(cx) {
+    const folder = this.here, data = this.projects[folder]?.data;
+    if (checking() || !data || Array.isArray(data.messages?.waiting)) return;
+    if (![...this.openKinds].some((key) => key.startsWith(`${folder}|`))) return;
+    const got = await this.readJson(folder, ["messages", "inbox", "--json"]);
+    if (!got.data) return;
+    this.inbox[folder] = got.data.filter((m) => m.waiting);
+    cx.notify();
+  }
+  async loadAnswered(cx) {
+    if (!this.answeredOpen || checking()) return;
+    const folders = this.shownFolders().filter((f) => this.projects[f]?.data?.questions?.answered > 0);
+    await Promise.all(folders.map(async (folder) => {
+      const got = await this.readJson(folder, ["status", "--answered", "--json"]);
+      if (got.data) this.answered[folder] = (got.data.questions?.items ?? []).filter((q) => q.recent);
+    }));
+    cx.notify();
+  }
+  // The row of the task picked in a graph, when it is a completed one no list has: it has the notes and the workers.
+  async loadInfo(folder, cx) {
+    const id = this.graphOpen[folder];
+    if (this.view !== "graph" || id == null || checking() || !this.summed(folder)) return;
+    if (this.projects[folder].data.tasks.some((x) => x.id === id)) return;
+    const card = graphCards(this.graphs[folder]?.data?.rows ?? []).find((x) => x.id === id);
+    if (!card || card.cards || card.archived) return;
+    const got = await this.readJson(folder, ["task", "info", id, "--json"]);
+    if (!got.data?.task || this.graphOpen[folder] !== id) return;
+    this.info[folder] = { [id]: this.localRows(folder, [got.data.task])[0] };
+    this.pruneWorkers();
+    cx.notify();
+  }
+  // Every row the panel has of a project: the unfinished ones, then those asked on demand.
+  rowsOf(folder) {
+    const asked = [...(this.done?.[folder]?.rows ?? []), ...Object.values(this.info?.[folder] ?? {})];
+    return withRows(this.projects[folder]?.data?.tasks, asked);
   }
 
   // Decisions 180, 201: where this project's `aq` runs. A `herdr` that
@@ -980,12 +1090,17 @@ export default class Queue extends View {
   }
   // aq's notes folder and task files are paths on the daemon's computer. From here
   // on they are this computer's, for watchFolder (notesDirs) and the Obsidian links.
+  // Returns [theirs, ours], with which the rows read later are localized; null when there is nothing to do.
   localizeNotes(data, config) {
     const remote = data.project?.notes;
     const local = notesFolder(config, home());
-    if (!remote || !local) return;
+    if (!remote || !local) return null;
     data.project.notes = localNotesPath(remote, remote, local);
-    for (const task of data.tasks ?? []) {
+    this.localizeFiles(data.tasks ?? [], remote, local);
+    return [remote, local];
+  }
+  localizeFiles(tasks, remote, local) {
+    for (const task of tasks) {
       if (task.files) task.files = Object.fromEntries(Object.entries(task.files).map(([k, path]) => [k, localNotesPath(path, remote, local)]));
     }
   }
@@ -998,7 +1113,7 @@ export default class Queue extends View {
       const now = new Map();
       const add = (owner, workers) => workers.filter(Boolean).forEach((w) => now.set(`${folder}|${owner}|${w.field}`, w.identity));
       for (const set of data.sets ?? []) add(set.id, Object.keys(SESSION_NAMES).map((field) => setWorker(set, field)));
-      for (const task of data.tasks ?? []) add(task.id, taskWorkers(task, setOf(data, task)));
+      for (const task of this.rowsOf(folder)) add(task.id, taskWorkers(task, setOf(data, task)));
       for (const [slot, identity] of this.openWorkers) {
         if (slot.startsWith(`${folder}|`) && now.get(slot) !== identity) this.openWorkers.delete(slot);
       }
@@ -1025,6 +1140,7 @@ export default class Queue extends View {
     if (seq !== this.graphSeq) return;
     this.graphs = Object.fromEntries(got);
     cx.notify();
+    for (const folder of folders) await this.loadInfo(folder, cx);
   }
 
   // The search's matches in the graphs as last read: a refresh keeps the text and reads them again.
@@ -1037,7 +1153,8 @@ export default class Queue extends View {
   setView(view, cx) {
     this.view = view;
     try { localStorage.setItem("queue.view", view); } catch {}
-    if (view === "graph") cx.spawn(async (cx) => this.loadGraph(cx));
+    if (view === "graph") { this.dropDone(); cx.spawn(async (cx) => this.loadGraph(cx)); }
+    else if (this.doneOpen) cx.spawn(async (cx) => this.loadDone(cx));
   }
   setGraphAll(on, cx) {
     this.graphAll = on;
@@ -1123,7 +1240,9 @@ export default class Queue extends View {
   setMode(mode) {
     this.mode = mode;
     try { localStorage.setItem("queue.mode", mode); } catch {}
-    if (this.view === "graph") this.reload(); // the load reads the graph of the projects now shown
+    this.dropDone();
+    // the load reads the graph, or the completed rows, of the projects now shown
+    if (this.view === "graph" || this.doneOpen) this.reload();
   }
 
   // The admin grant: a user-only button runs at once while this process holds a
@@ -1511,8 +1630,13 @@ export default class Queue extends View {
     const showHere = this.mode === "here" && Boolean(this.here);
     // All: pinned projects with a queue, and the one you're in.
     const shownFolders = this.shownFolders();
-    const rows = shownFolders.flatMap((f) => (this.projects[f]?.data?.tasks ?? []).map((task, _i, all) => ({ task, folder: f, project: this.projects[f].data.project, tasks: all })));
-    const { groups, ready, sets } = layoutRows(shownFolders.map((f) => [f, this.projects[f]?.data]));
+    // The unfinished rows and, while Done is open, the completed ones.
+    const listData = (f) => {
+      const data = this.projects[f]?.data, completed = this.doneOpen ? this.done?.[f]?.rows : null;
+      return data && completed?.length ? { ...data, tasks: withRows(data.tasks, completed) } : data; // no data: the read failed
+    };
+    const rows = shownFolders.flatMap((f) => (listData(f)?.tasks ?? []).map((task, _i, all) => ({ task, folder: f, project: this.projects[f].data.project, tasks: all })));
+    const { groups, ready, sets } = layoutRows(shownFolders.map((f) => [f, listData(f)]));
     const errorsShown = shownFolders.filter((f) => this.projects[f]?.error);
     // The header's switches: the project you're in, when it has a queue.
     const headP = hereP?.data?.project ?? null;
@@ -1662,8 +1786,10 @@ export default class Queue extends View {
         if (!set) return [button(`merge-${id}`, "Merge", merge, t.accent)];
         // The whole set merges (decision 377): offered once every card of it is verified, and confirmed by name. A set
         // whose cards change asks again.
+        // a card with no row is a completed one, unless the status is an older aq's: that lists every card
         const gone = new Set((data.tasks ?? []).filter(isOver).map((x) => x.id));
-        const cards = set.cards.filter((card) => !gone.has(card));
+        const listed = new Set((data.tasks ?? []).map((x) => x.id));
+        const cards = set.cards.filter((card) => !gone.has(card) && (data.done === undefined || listed.has(card)));
         if ((data.tasks ?? []).some((x) => cards.includes(x.id) && x.status !== "verified")) return [];
         const asked = `${folder}|${id}|${cards.join(",")}`;
         if (this.mergeAsked !== asked) return [button(`merge-${id}`, "Merge", () => { this.mergeAsked = asked; }, t.accent)];
@@ -1774,14 +1900,25 @@ export default class Queue extends View {
           .line_height("16px").text_color(t.ansi1).whitespace_normal().child(err))), key);
     };
 
+    // How many tasks are completed: the summary's count, or the rows of an aq that lists them in its status.
+    const doneCount = shownFolders.reduce((n, f) => n + (this.summed(f) ? this.projects[f].data.done
+      : groups.done.filter((r) => r.folder === f).length), 0);
+    // Under the open Done head: the projects whose completed rows are still read, or could not be.
+    const doneState = () => shownFolders.filter((f) => this.summed(f) && this.projects[f].data.done > 0).flatMap((f) => {
+      const got = this.done?.[f];
+      if (got?.rows) return [];
+      return [div().id(`done-state-${f}`).px(8).py(4).text_size(11.5).whitespace_normal().text_color(got ? t.ansi1 : t.dim)
+        .child(`${this.mode === "all" ? `${this.name(f)}: ` : ""}${got ? got.error : "Loading…"}`)];
+    });
     const section = (k, label) => {
       const list = k === "done" ? [...groups[k]].sort((a, b) => idNum(b.task) - idNum(a.task)) : groups[k], folded = k === "done" && !this.doneOpen;
-      if (!list.length) return [];
+      const count = k === "done" ? doneCount : list.length;
+      if (!count && !list.length) return [];
       const head = h_flex().id(`sec-${k}`).h(26).mt(6).px(8).gap(7).items_center().text_size(11).text_color(t.dim)
-        .when(k === "done", (el) => el.rounded(7).cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => { this.doneOpen = !this.doneOpen; cx.notify(); })
+        .when(k === "done", (el) => el.rounded(7).cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.toggleDone(cx))
           .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(11).flex_none()))
-        .child(div().child(label)).child(div().text_color(t.muted).child(String(list.length)));
-      return [head, ...(folded ? [] : list.map(row))];
+        .child(div().child(label)).child(div().text_color(t.muted).child(String(count)));
+      return [head, ...(folded ? [] : [...(k === "done" ? doneState() : []), ...list.map(row)])];
     };
 
     // Ready: the cards design marked finished that no set has yet, before the sets (decision 235).
@@ -1863,13 +2000,18 @@ export default class Queue extends View {
         return lout[c] == null ? cell : cell.child(div().absolute().left(x0).top(0).w(LINE).h(ROW).bg(laneColor(c)));
       }));
       const found = matches.includes(`${folder}|${g.id}`), at = this.searchAt === `${folder}|${g.id}`;
-      const select = (id, cx) => { this.graphOpen = { ...this.graphOpen, [folder]: this.graphOpen[folder] === id ? null : id }; this.revertPlan = null; cx.notify(); };
+      const select = (id, cx) => {
+        this.graphOpen = { ...this.graphOpen, [folder]: this.graphOpen[folder] === id ? null : id };
+        this.revertPlan = null;
+        cx.spawn(async (cx) => this.loadInfo(folder, cx));
+        cx.notify();
+      };
       const marked = (el, on) => el.when(on, (x) => x.bg(t.accent + (at ? "40" : "1f")));
       const links = linkTexts(g);
       const said = (el) => el.when(links.length > 0, (x) => x.child(div().id(`graph-links-${folder}|${g.id}`).flex_none().max_w(280).truncate()
         .text_size(10.5).text_color(t.dim).tooltip(links.join("\n")).child(links.join("; "))));
       const title = (id, text) => div().id(`graph-title-${folder}|${id}`).flex_1().min_w(0).truncate().text_size(12.5).tooltip(text).child(text);
-      const archived = (card) => (el) => el.when(archivedRow(card, this.projects[folder]?.data?.tasks ?? [], this.graphs[folder]?.all), (x) => x.child(badge("archived")));
+      const archived = (card) => (el) => el.when(Boolean(card.archived), (x) => x.child(badge("archived")));
       if (!g.cards) {
         const picked = this.graphOpen[folder] === g.id;
         return said(archived(g)(marked(h_flex().id(`graph-${folder}|${g.id}`).h(ROW).w_full().flex_none().items_center().gap(6).rounded(6).cursor_pointer()
@@ -1921,8 +2063,8 @@ export default class Queue extends View {
           // The selected task's detail sits above the graph (decision 169): the list's opened-row content.
           const sel = this.graphOpen[f], g = sel == null ? null : graphCards(rows2).find((x) => x.id === sel);
           if (g) {
-            const tasks = this.projects[f]?.data?.tasks ?? [], key = `${f}|${g.id}`;
-            const task = tasks.find((x) => x.id === g.id) ?? { ...g, archived: archivedRow(g, tasks, gr.all) };
+            const tasks = this.rowsOf(f), key = `${f}|${g.id}`;
+            const task = tasks.find((x) => x.id === g.id) ?? g;
             const err = this.errors[key];
             blocks.push(v_flex().id(`graph-detail-${key}`).mx(8).mt(4).rounded(8).bg(t.raised)
               .child(h_flex().min_h(28).px(8).gap(7).items_center()
@@ -2208,15 +2350,24 @@ export default class Queue extends View {
         .when(open && Boolean(q.problem), (el) => el.child(div().text_color(t.ansi3).whitespace_normal().child(q.problem)))
         .when(Boolean(this.errors[key]), (el) => el.child(div().text_color(t.ansi1).whitespace_normal().child(this.errors[key])));
     };
+    // The status counts the answered questions of the last day, and their words are read when they are opened. An aq
+    // without the summary has them among the items.
     const asked = shownFolders.flatMap((f) => (this.projects[f]?.data?.questions?.items ?? []).map((q) => [f, q]));
+    const resolved = shownFolders.reduce((n, f) => n + (this.projects[f]?.data?.questions?.answered
+      ?? asked.filter(([folder, q]) => folder === f && q.state === "resolved").length), 0);
     const questionsBox = () => {
-      const open = asked.filter(([, q]) => q.state !== "resolved"), done = asked.filter(([, q]) => q.state === "resolved");
+      const open = asked.filter(([, q]) => q.state !== "resolved");
+      const done = [...asked.filter(([, q]) => q.state === "resolved"), ...shownFolders.flatMap((f) =>
+        (this.projects[f]?.data?.questions?.answered > 0 ? this.answered?.[f] ?? [] : []).map((q) => [f, q]))];
       const waiting = shownFolders.reduce((n, f) => n + (this.projects[f]?.data?.questions?.outstanding ?? 0), 0);
       return v_flex().id("questions").flex_none().mx(8).mt(8).p(2).gap(3).rounded(8).border_1().border_color(waiting ? t.ansi3 : t.border)
         .child(h_flex().id("questions-head").flex_none().gap(6).px(8).py(3).items_center().text_size(11.5)
           .child(div().flex_1().child(`Questions for you, open: ${waiting}`))
-          .when(done.length > 0, (el) => el.child(button("questions-done", `Resolved ${done.length}`, () => { this.answeredOpen = !this.answeredOpen; },
-            this.answeredOpen ? t.accent : undefined))))
+          .when(resolved > 0, (el) => el.child(button("questions-done", `Resolved ${resolved}`, (cx) => {
+            this.answeredOpen = !this.answeredOpen;
+            // nothing to read from an aq that lists them in its status
+            if (this.answeredOpen && shownFolders.some((f) => this.projects[f]?.data?.questions?.answered > 0)) cx.spawn(async (cx) => this.loadAnswered(cx));
+          }, this.answeredOpen ? t.accent : undefined))))
         .child(v_flex().id("questions-body").flex_none().max_h(240).overflow_y_scroll().gap(3)
           .children([...open, ...(this.answeredOpen ? done : [])].map(questionRow)));
     };
@@ -2291,19 +2442,21 @@ export default class Queue extends View {
           .when(Boolean(msgs), (el) => el
           .child(div().pr(2).text_size(10.5).text_color(t.dim).child(`messages for design ${msgs.count}`))
           .child(div().id("messages-sent").text_size(10.5).text_color(t.dim).child(`sent, awaiting receipt: ${msgs.sent}`))
-          .children(msgs.kinds.map(([kind, list]) => tab(`messages-kind-${kind}`, `${kind} ${list.length}`, isOpen(kind), () => {
+          .children(msgs.kinds.map(([kind, n]) => tab(`messages-kind-${kind}`, `${kind} ${n}`, isOpen(kind), (cx) => {
             const key = `${folder}|${kind}`;
-            if (!this.openKinds.delete(key)) this.openKinds.add(key);
+            if (!this.openKinds.delete(key)) { this.openKinds.add(key); cx.spawn(async (cx) => this.loadInbox(cx)); }
           })))
           .child(act("send", "Send", t.accent))
           .child(act("dismiss", "Dismiss"))))
         .when(opened.length > 0, (el) => el.child(v_flex().id("messages-texts").max_h(160).overflow_y_scrollbar().px(8).py(6).gap(6).rounded(6).bg(t.raised)
           .text_size(11.5).line_height("16px")
-          .children(opened.flatMap(([kind, list]) => list.map((m, i) => v_flex().id(`messages-text-${kind}-${m?.id ?? i}`).gap(1)
-            .child(div().text_size(10.5).text_color(t.dim).child([kind, m?.time].filter(Boolean).join(" · ")))
-            .child(div().text_color(t.foreground).whitespace_normal().child(String(m?.text ?? ""))))))));
+          .children(opened.flatMap(([kind, , list]) => (list ?? [null]).map((m, i) => (list === null
+            ? div().id(`messages-text-${kind}-loading`).text_color(t.dim).child("Loading…")
+            : v_flex().id(`messages-text-${kind}-${m?.id ?? i}`).gap(1)
+              .child(div().text_size(10.5).text_color(t.dim).child([kind, m?.time].filter(Boolean).join(" · ")))
+              .child(div().text_color(t.foreground).whitespace_normal().child(String(m?.text ?? "")))))))));
     };
-    const msgs = headP ? messagesOf(hereP.data) : null;
+    const msgs = headP ? messagesOf(hereP.data, this.inbox?.[this.here] ?? null) : null;
 
     const noQueue = showHere && hereP && !hereP.queue;
     const unstarted = (showHere ? [this.here] : Object.keys(this.projects)).filter((f) => this.projects[f]?.unstarted);
@@ -2405,7 +2558,7 @@ export default class Queue extends View {
         .when(Boolean(headP), (el) => el.child(goalBlock(this.here, headP.goal, goal)))
         .children(under("goal")))
       // 6: the workers' questions, then the notices.
-      .when(asked.length > 0, (el) => el.child(questionsBox()))
+      .when(asked.length > 0 || resolved > 0, (el) => el.child(questionsBox()))
       .when(notices.length > 0, (el) => el.child(noticesBox()))
       .child(h_flex().flex_wrap().min_h(30).gap(2).px(8).pt(5).items_center().text_size(11.5)
         .when(Boolean(this.here), (el) => el.child(tab("here", this.name(this.here), showHere, () => this.setMode("here"))))
@@ -2422,7 +2575,7 @@ export default class Queue extends View {
         .children(unstarted.map((f) => div().px(8).py(6).text_size(12).text_color(t.dim).whitespace_normal().child(`This queue has not been started yet (no ${MERGED} in ${this.name(f)})`)))
         .children(errorsShown.map((f) => div().mx(8).my(4).px(8).py(5).rounded(6).bg(t.ansi1 + "1f").text_size(11.5).text_color(t.ansi1).whitespace_normal()
           .child(`${this.name(f)}: ${this.projects[f].error}`)))
-        .when(this.view === "list" && !noQueue && !rows.length && !errorsShown.length && (shownFolders.length || !unstarted.length), (el) => el.child(div().px(8).py(6).text_size(12).text_color(t.dim)
+        .when(this.view === "list" && !noQueue && !rows.length && !doneCount && !errorsShown.length && (shownFolders.length || !unstarted.length), (el) => el.child(div().px(8).py(6).text_size(12).text_color(t.dim)
           .child(shownFolders.length ? "No tasks" : "No pinned project has a queue")))
         .children(kids))
       .when(Boolean(this.queueFolder()), (el) => el.child(cardsBlock()).child(roleBlock()))
