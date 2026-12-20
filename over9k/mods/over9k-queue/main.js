@@ -57,7 +57,7 @@
 // 5. The auto_messages switch (`aq queue set auto_messages on|off`) and the inbox of design
 //    (decision 213), one line, always: how many messages wait (`messages.waiting` of
 //    `aq status --json`), the count of each kind (a click on a kind shows its texts under the line),
-//    then Send (`aq inbox --send`) and Dismiss (`aq inbox --dismiss`), greyed out while none wait.
+//    then Send (`aq messages inbox --send`) and Dismiss (`aq messages inbox --dismiss`), greyed out while none wait.
 //    One click each.
 //    The confirms, the password box and a command's error output stand each under the line it belongs
 //    to. Then the queue's goal: its text, its state (with why it is paused), how often design is
@@ -66,7 +66,7 @@
 //    a form for the text and the interval in minutes (1 to 1440). They run `aq queue goal`.
 // 6. What workers asked the user (decisions 301 and 302: `questions` of `aq status --json`), in one box: each question
 //    with its state, role and task, message and the terminal to answer in. Address goes to that terminal and runs
-//    `aq queue ask-user --address <id>`, which marks it and nothing else; only the worker resolves it. Resolved ones
+//    `aq messages ask-user --address <id>`, which marks it and nothing else; only the worker resolves it. Resolved ones
 //    show on a click. Then the notices, in one box, the most urgent first; more than one fold into one line that a click
 //    opens (kept while the panel runs). A panel of another version than aq (decision 196: `cli` of a
 //    shown project's `aq status --json` is not CLI, and the box says which side is out of date; no
@@ -448,8 +448,8 @@ function goalArgs(text, minutes) {
 }
 // The aq command of Send, Dismiss, or the auto_messages switch (`on`: whether it is on now).
 function messageArgs(action, on) {
-  if (action === "send") return ["inbox", "--send"];
-  if (action === "dismiss") return ["inbox", "--dismiss"];
+  if (action === "send") return ["messages", "inbox", "--send"];
+  if (action === "dismiss") return ["messages", "inbox", "--dismiss"];
   return ["queue", "set", "auto_messages", on ? "off" : "on"];
 }
 // The project and task set of a space on another computer (queue_panel.zh 2.2 item 4): `machine` as
@@ -1316,7 +1316,7 @@ export default class Queue extends View {
     cx.notify();
   }
 
-  // `aq queue set <key> <value>`, `aq inbox --send` or `--dismiss` from the header; `at` is the header line it
+  // `aq queue set <key> <value>`, `aq messages inbox --send` or `--dismiss` from the header; `at` is the header line it
   // came from, which the password box and the error output show under. The project is read again at once, not at
   // the next 30s.
   setOption(folder, args, cx, at = "switch") {
@@ -1484,9 +1484,9 @@ export default class Queue extends View {
     this.busy.add(key);
     delete this.errors[key];
     cx.spawn(async (cx) => {
-      const r = await aq(folder, ["queue", "ask-user", "--address", question.id], { timeout: 30000 }).catch((e) => ({ code: -1, stderr: String(e) }));
+      const r = await aq(folder, ["messages", "ask-user", "--address", question.id], { timeout: 30000 }).catch((e) => ({ code: -1, stderr: String(e) }));
       this.busy.delete(key);
-      if (r?.code !== 0) this.errors[key] = errText(r, "aq queue ask-user failed");
+      if (r?.code !== 0) this.errors[key] = errText(r, "aq messages ask-user failed");
       await this.load(cx);
     });
   }

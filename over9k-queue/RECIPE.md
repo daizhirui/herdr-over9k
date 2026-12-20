@@ -69,7 +69,7 @@ a 10px radius. Colours are theme names.
   its state as a badge (Pending `ansi3`, Addressing `ansi4`), its role and task,
   the message as plain text, "reply in terminal <address>", "its work ended" or
   "worker replaced" when so, and why it was not continued. **Address** (on a
-  Pending one) goes to that terminal and runs `aq queue ask-user --address <id>`;
+  Pending one) goes to that terminal and runs `aq messages ask-user --address <id>`;
   on an Addressing one the button is **Go to terminal**. A click answers and
   approves nothing. "Resolved N" shows the resolved ones. A command's error stands
   under its question. The box scrolls past 240px.
@@ -298,7 +298,7 @@ Give the panes' block `"size": { "weight": 1 }` too. Opening sets both weights t
     act on another.
   - Switches: `auto_ready`, `auto_merge` and `merge_test` take one click; turning
     `auto_impl` or `auto_decide` on takes a second (`aq queue set <key> on|off`).
-  - Messages for design: Send (`aq inbox --send`), Dismiss (`aq inbox --dismiss`) and
+  - Messages for design: Send (`aq messages inbox --send`), Dismiss (`aq messages inbox --dismiss`) and
     the switch (`aq queue set auto_messages on|off`), one click each. They are yours
     alone, so they ask for the aq password as the other such buttons do; a command
     that fails shows its error under the header.
