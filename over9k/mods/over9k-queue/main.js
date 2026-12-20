@@ -15,7 +15,7 @@
 // stays, under "Session on <machine>: showing <project>". The config's values are read
 // from `.aq/merged.json`, which aq writes (decision 189); while a project has
 // no merged.json, the panel says its queue has not been started and runs no aq for it.
-// Groups: Needs you, Blocked (with its reason), To review (auto-approved), Ready, one per task set, Set review,
+// Groups: Needs you, Blocked (with its reason), Ready, one per task set, Set review,
 // In progress, Drafts, Done (folded). A row: id, title, role
 // and state, failures; a click opens it: the plan changes, the task's files (read in the
 // note reader of note-viewer.js, queue_panel.zh 2.3.1), a label for each of its agents (the
@@ -24,8 +24,7 @@
 // A row, opened or not, marks a held task (`held`, why in the tooltip) and an archived one
 // (`archived`; in the graph with "All tasks" on, an ended task that `status` does not list).
 // Task sets (design agent_workflow.zh 2.23, decisions 221, 235): a set of `sets` of `aq status --json`
-// with more than one card is a group and its cards show only there (but for one to review, which stays
-// in To review). A one-card set shows in its card's opened row. A set with `stages` (queue_panel.zh 2.3
+// with more than one card is a group and its cards show only there. A one-card set shows in its card's opened row. A set with `stages` (queue_panel.zh 2.3
 // item 8): line 1 `<id> · kind · machine · slot folder · branch · n cards` and its state; the stages as
 // a strip of steps (grey not reached, blue running, green passed, red failed with why in the tooltip,
 // faint and struck through skipped; ×n when it ran more than once); what it waits for; and its cards
@@ -37,7 +36,7 @@
 // while `auto_ready` is off its head says that they wait for it. An aq without `sets`: no such groups.
 // What else aq knows (queue_panel.zh 2.3 item 7), each only when the field is there: a task's
 // `merge_test` on its row, the last test of each integration branch and the slots that are not set up
-// among the notices; `ready`, `held`, `commits`, `workdir`, `run_gpus`, `retry_note` and `accepted_at` in
+// among the notices; `ready`, `held`, `commits`, `workdir`, `run_gpus` and `retry_note` in
 // the opened row; `last_tick` on the header's first line and `auto_impl_since` on its auto_impl line.
 // Why: an opened task shows `reason` of `aq status --json` above its buttons, in every state that
 // has one. A blocked task shows it under its row, opened or not (`blocked_reason` with an aq whose
@@ -85,15 +84,10 @@
 // `disk_watch run` per machine (Start: `disk_watch ensure`); and Clean temp files
 // (lists what `disk_watch clean` would delete, then a second click deletes it
 // with `--yes`).
-// To-review (decision 145): the tasks `aq status --json` marks `to_review` (auto-approved,
-// ended, not yet accepted or reverted), the one that ended first first. A row has Accept
-// (`aq task accept <id>`) and Revert: it runs `aq task revert <id> --list --json` and shows the
-// list of what would be taken back; Confirm then runs `aq task revert <id> --yes`. A
-// reverted task is in Done. Decision 158: each To-review row has a checkbox; the group's head
-// has an All checkbox and `Accept selected (N)` (off at 0), which runs one
-// `aq task accept <id>...` per project with every ticked task. After a refresh a task no longer in
-// To review is un-ticked.
-// User-only buttons (approve, reject, keep, drop, accept, revert, the auto_ready / auto_impl / auto_decide / auto_merge /
+// Revert (decision 145): an opened merged task, or verified exp task, has it. It runs
+// `aq task revert <id> --list --json` and shows the list of what would be taken back; Confirm then
+// runs `aq task revert <id> --yes`.
+// User-only buttons (approve, reject, keep, drop, revert, the auto_ready / auto_impl / auto_decide / auto_merge /
 // merge_test / max-hours / auto_messages switches, Send, Dismiss, Start, and the goal's: saving Set or Edit, Resume and
 // Cancel goal) need an admin grant (decisions 66–72): with none that is still
 // valid, the panel first asks for the aq password in a box in the header (shown
@@ -233,20 +227,18 @@ const runningOf = (r) => {
 // project doesn't merge on its own (auto_merge off); exp tasks end at verified,
 // review and analysis tasks at reviewed (decision 222).
 const GROUPS = [
-  ["need", "Needs you"], ["blocked", "Blocked"], ["review", "To review (auto-approved)"], ["setreview", "Set review"], ["active", "In progress"], ["draft", "Drafts"], ["done", "Done"],
+  ["need", "Needs you"], ["blocked", "Blocked"], ["setreview", "Set review"], ["active", "In progress"], ["draft", "Drafts"], ["done", "Done"],
 ];
 // A verified task whose merge conflicted waits for you even with auto_merge on,
 // until a resolve card exists (resolved_by, or a task that resolves it and
 // isn't over yet): then design has written it and the task stays where it was.
 const isOver = (task) => task.status === "merged" || task.status === "dropped" || task.status === "reverted";
-const endedAt = (task) => Date.parse(task.ended_at ?? "") || 0;
 // What merge_conflict stands for, as `aq status` says it: a merge test that failed has no conflict files.
 const mergeFailureText = (task) => (task.merge_failure === "tests" ? "merge test failed" : "merge conflict");
 // Decision 156: the Done group lists the newest first: ids compared by their number (t9 < t10), not as text.
 const idNum = (task) => Number(String(task.id ?? "").replace(/\D+/g, "")) || 0;
 function groupOf(task, project, tasks = []) {
   const s = task.status;
-  if (task.to_review) return "review"; // auto-approved, ended, not yet accepted or reverted (decision 145)
   if (task.set_review_state) return "setreview"; // a plan-review round is running (decision 146)
   if (s === "proposed" || s === "proposed-drop" || s === "failed") return "need";
   if (s === "blocked") return "blocked"; // decision 154: its own group, each row shows blocked_reason
@@ -262,11 +254,11 @@ function groupOf(task, project, tasks = []) {
 const statusLabel = (status, ready) => status === "draft" && ready === true ? "ready" : status;
 const readyOf = (tasks, id) => tasks?.find((x) => x.id === id)?.ready;
 // Decision 235: a card design marked ready (`aq task ready`) that is in no task set yet.
-const isReady = (task) => task.ready === true && !task.set_id && task.status === "draft" && !task.to_review;
+const isReady = (task) => task.ready === true && !task.set_id && task.status === "draft";
 // The task set of `aq status --json`'s `sets` the task is a card of, or null.
 const setOf = (data, task) => data?.sets?.find((s) => s.id === task.set_id && s.cards?.includes(task.id)) ?? null;
 // Where the list's rows go, from [[folder, aq status --json]]: a set with more than one card takes
-// its cards (a card to review stays in To review, which accepts them together), a ready card goes to
+// its cards, a ready card goes to
 // Ready, any other to the group of its state. { groups: {key: rows}, ready: rows, sets: [{ folder, set, rows }] }
 function layoutRows(shown) {
   const groups = Object.fromEntries(GROUPS.map(([k]) => [k, []]));
@@ -277,7 +269,7 @@ function layoutRows(shown) {
     const taken = new Set();
     for (const set of data?.sets ?? []) {
       if (!(set.cards?.length > 1)) continue;
-      const cards = set.cards.map((id) => tasks.find((x) => x.id === id)).filter((x) => x && !x.to_review);
+      const cards = set.cards.map((id) => tasks.find((x) => x.id === id)).filter(Boolean);
       if (!cards.length) continue;
       for (const card of cards) taken.add(card.id);
       sets.push({ folder, set, rows: cards.map((card) => ({ ...row(card), inSet: true, staged: Boolean(set.stages) })) });
@@ -431,7 +423,6 @@ function taskFacts(task) {
     ["Workdir", task.workdir],
     ["GPUs", task.run_gpus?.join(", ")],
     ["Retry note", task.retry_note],
-    ["Accepted", fmtTime(task.accepted_at)],
   ].filter(([, value]) => value);
 }
 // Decision 146: a task of a task set shows as <set_id>-<task_id>; commands still take the task id.
@@ -727,7 +718,6 @@ export default class Queue extends View {
     this.ask = null; // the open password box: { folder, run, id, busy, at: the header line it is under, or null }
     this.askSeq = 0;
     this.revertPlan = null; // a Revert's list, waiting for Confirm: { key, folder, id, plan }
-    this.picked = new Set(); // the ticked To-review rows, `${folder}|${id}` (decision 158)
     this.passwordMsg = null; // aq's error output, under the password box
     this.password = InputState.new({ placeholder: "aq password" });
     this.password.set_masked(true); // drawn as dots
@@ -958,7 +948,6 @@ export default class Queue extends View {
     this.loadedSeq = seq; // not the last started: reads that overlap each other would then never show
     this.projects = next;
     refreshNoteTabs(next);
-    this.prunePicked();
     this.pruneWorkers();
     this.syncMaxHours();
     cx.notify();
@@ -1013,13 +1002,6 @@ export default class Queue extends View {
         if (slot.startsWith(`${folder}|`) && now.get(slot) !== identity) this.openWorkers.delete(slot);
       }
     }
-  }
-
-  // Decision 158: a ticked task that is no longer in To review (accepted, reverted, ...) is un-ticked.
-  prunePicked() {
-    const keep = new Set();
-    for (const [folder, p] of Object.entries(this.projects)) for (const task of p.data?.tasks ?? []) if (task.to_review) keep.add(`${folder}|${task.id}`);
-    for (const k of [...this.picked]) if (!keep.has(k)) this.picked.delete(k);
   }
 
   // The projects the panel shows: the one you're in, or (All) every one with a queue.
@@ -1306,41 +1288,6 @@ export default class Queue extends View {
     cx.notify();
   }
 
-  // Decision 158: `aq task accept <id>...` with every ticked task, one command per project.
-  acceptPicked(rows, cx) {
-    const by = new Map();
-    for (const r of rows) {
-      const key = `${r.folder}|${r.task.id}`;
-      if (this.picked.has(key) && !this.busy.has(key)) by.set(r.folder, [...(by.get(r.folder) ?? []), r.task.id]);
-    }
-    if (by.size === 0) return;
-    this.guardAcceptPicked(by, cx);
-  }
-  // A grant is one computer's: the password is asked once for each daemon's computer without one.
-  guardAcceptPicked(by, cx) {
-    const need = [...by.keys()].find((folder) => !this.grantOf(folder));
-    if (need) return this.guard(need, (cx) => this.guardAcceptPicked(by, cx), cx);
-    this.runAcceptPicked(by, cx);
-  }
-  runAcceptPicked(by, cx) {
-    for (const [folder, ids] of by) {
-      const tokenFile = this.grantOf(folder).file;
-      const keys = ids.map((id) => `${folder}|${id}`);
-      for (const k of keys) { this.busy.add(k); delete this.errors[k]; }
-      try {
-        cx.spawn(async (cx) => {
-          const r = await aqUser(folder, tokenFile, ["task", "accept", ...ids], { timeout: 120000 }).catch((e) => ({ code: -1, stderr: String(e) }));
-          for (const k of keys) this.busy.delete(k);
-          if (r?.code !== 0) { const msg = errText(r, "aq task accept failed"); for (const k of keys) this.errors[k] = msg; }
-          await this.load(cx);
-        });
-      } catch (e) {
-        for (const k of keys) { this.busy.delete(k); this.errors[k] = String(e?.message ?? e); }
-      }
-    }
-    cx.notify();
-  }
-
   // Revert, first half: `aq task revert <id> --list --json` (never asks, changes nothing);
   // its list shows under the row, and Confirm runs the second half (`--yes`).
   revertList(folder, id, cx) {
@@ -1594,10 +1541,6 @@ export default class Queue extends View {
     const button = (id, label, fn, color) => div().id(id).h(22).px(8).flex_none().flex().items_center().rounded(5).cursor_pointer()
       .border_1().border_color(color ?? t.border).text_size(11.5).text_color(color ?? t.foreground)
       .hover((s) => s.bg(t.hover)).on_click((_e, cx) => { cx.stop_propagation(); fn(cx); cx.notify(); }).child(label);
-    // Decision 158: a tick box (a bordered square, a tick inside when on); the click does not open the row.
-    const checkbox = (id, on, fn) => div().id(id).size(14).flex_none().flex().items_center().justify_center().rounded(3).border_1().cursor_pointer()
-      .border_color(on ? t.accent : t.muted).text_size(10).text_color(t.background).when(on, (el) => el.bg(t.accent))
-      .on_click((_e, cx) => { cx.stop_propagation(); fn(cx); cx.notify(); }).child(on ? "✓" : "");
     const link = (id, label, fn) => div().id(id).px(5).py(1).rounded(4).cursor_pointer().text_size(11.5).text_color(t.accent)
       .hover((s) => s.bg(t.hover)).on_click((_e, cx) => { cx.stop_propagation(); fn(cx); }).child(label);
     // A link to a note: the press is seen before the click takes the keyboard off the terminal.
@@ -1695,15 +1638,13 @@ export default class Queue extends View {
     const buttons = ({ task, folder, project }) => {
       const id = task.id, busy = this.busy.has(`${folder}|${id}`);
       if (busy) return [div().text_size(11.5).text_color(t.dim).child("Running…")];
-      if (task.to_review) {
+      // A verified impl task has not merged: only its task set's merge can put code on the integration branch.
+      if (task.status === "merged" || (task.status === "verified" && task.role === "exp")) {
         if (this.revertPlan?.key === `${folder}|${id}`) return [
           button(`revert-yes-${id}`, "Confirm revert", (cx) => this.act(folder, id, ["task", "revert", id, "--yes"], cx), t.ansi1),
           button(`revert-no-${id}`, "Cancel", () => { this.revertPlan = null; }),
         ];
-        return [
-          button(`accept-${id}`, "Accept", (cx) => this.act(folder, id, ["task", "accept", id], cx), t.accent),
-          button(`revert-${id}`, "Revert", (cx) => this.revertList(folder, id, cx), t.ansi1),
-        ];
+        return [button(`revert-${id}`, "Revert", (cx) => this.revertList(folder, id, cx), t.ansi1)];
       }
       if (task.status === "proposed") return [
         button(`approve-${id}`, "Approve", (cx) => this.act(folder, id, ["task", "approve", id], cx), t.accent),
@@ -1794,9 +1735,6 @@ export default class Queue extends View {
         .child(h_flex().id(`head-${key}`).min_h(28).px(8).gap(7).items_center().rounded(8).cursor_pointer()
           .hover((s) => s.bg(t.hover))
           .on_click((_e, cx) => { this.open = opened ? null : key; this.revertPlan = null; cx.notify(); })
-          .when(Boolean(task.to_review), (el) => el.child(checkbox(`pick-${key}`, this.picked.has(key), (cx) => {
-            if (this.picked.has(key)) this.picked.delete(key); else this.picked.add(key);
-          })))
           .child(div().flex_none().text_size(11.5).text_color(t.dim).child(shownId(task)))
           .child(div().flex_1().min_w(0).truncate().text_size(12.5).child(task.title || task.id))
           .when(!r.staged && Boolean(task.set_review_state) && task.set_review_round != null, (el) => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child(`round ${task.set_review_round}`)))
@@ -1821,21 +1759,12 @@ export default class Queue extends View {
     };
 
     const section = (k, label) => {
-      const list = k === "review" ? [...groups[k]].sort((a, b) => endedAt(a.task) - endedAt(b.task))
-        : k === "done" ? [...groups[k]].sort((a, b) => idNum(b.task) - idNum(a.task)) : groups[k], folded = k === "done" && !this.doneOpen;
+      const list = k === "done" ? [...groups[k]].sort((a, b) => idNum(b.task) - idNum(a.task)) : groups[k], folded = k === "done" && !this.doneOpen;
       if (!list.length) return [];
-      const pickedN = k === "review" ? list.filter((r) => this.picked.has(`${r.folder}|${r.task.id}`)).length : 0;
       const head = h_flex().id(`sec-${k}`).h(26).mt(6).px(8).gap(7).items_center().text_size(11).text_color(t.dim)
         .when(k === "done", (el) => el.rounded(7).cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => { this.doneOpen = !this.doneOpen; cx.notify(); })
           .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(11).flex_none()))
-        .when(k === "review", (el) => el.child(checkbox("pick-all", pickedN === list.length, () => {
-          const all = pickedN === list.length;
-          for (const r of list) { const key = `${r.folder}|${r.task.id}`; if (all) this.picked.delete(key); else this.picked.add(key); }
-        })))
-        .child(div().child(label)).child(div().text_color(t.muted).child(String(list.length)))
-        .when(k === "review", (el) => el.child(div().flex_1()).child(pickedN > 0
-          ? button("accept-selected", `Accept selected (${pickedN})`, (cx) => this.acceptPicked(list, cx), t.accent)
-          : div().id("accept-selected").h(22).px(8).flex_none().flex().items_center().rounded(5).border_1().border_color(t.border).text_size(11.5).text_color(t.dim).child("Accept selected (0)")));
+        .child(div().child(label)).child(div().text_color(t.muted).child(String(list.length)));
       return [head, ...(folded ? [] : list.map(row))];
     };
 
