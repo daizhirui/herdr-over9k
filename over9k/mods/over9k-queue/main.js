@@ -1633,7 +1633,7 @@ export default class Queue extends View {
     // The unfinished rows and, while Done is open, the completed ones.
     const listData = (f) => {
       const data = this.projects[f]?.data, completed = this.doneOpen ? this.done?.[f]?.rows : null;
-      return completed?.length ? { ...data, tasks: withRows(data.tasks, completed) } : data;
+      return data && completed?.length ? { ...data, tasks: withRows(data.tasks, completed) } : data; // no data: the read failed
     };
     const rows = shownFolders.flatMap((f) => (listData(f)?.tasks ?? []).map((task, _i, all) => ({ task, folder: f, project: this.projects[f].data.project, tasks: all })));
     const { groups, ready, sets } = layoutRows(shownFolders.map((f) => [f, listData(f)]));
