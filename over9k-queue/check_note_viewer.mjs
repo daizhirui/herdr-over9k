@@ -739,7 +739,8 @@ assert.equal(state().key, "note-error");
 assert.match(words(state()), /Access denied/);
 host.denied.delete(firstPath);
 await reader.tick(2000);
-assert.equal(shownText(), body(beta, "verify").replace("---\nid: t1\n---", "~~~~yaml\nid: t1\n~~~~") + "\nrefreshed\nrefreshed");
+// The two front matter delimiters show as a code fence.
+assert.equal(shownText(), body(beta, "verify").replace("---\n", "~~~~yaml\n").replace("\n---", "\n~~~~") + "\nrefreshed\nrefreshed");
 assert.ok(handle());
 await dismiss.Close();
 
