@@ -107,9 +107,13 @@ a 10px radius. Colours are theme names.
   - **Workers:** no list of sessions or launches. A stage with a worker is a pill in
     two parts. Its name opens and closes the worker's details below the strip: the
     full terminal address, round, kept (yes, no or unknown), coding agent, model,
-    effort and earlier launches. "↗" at the right goes to the terminal of the session
+    effort, launch time and earlier launches. The round and launch time are those of
+    the set's newest launch at that terminal, shown only when its agent, model and
+    effort are the session's: else the terminal was taken again since and the launch
+    is listed as earlier. "↗" at the right goes to the terminal of the session
     now (none with history only). Details start closed, several can be open, and they
-    stay open over a refresh until another session takes the role. A role that no
+    stay open over a refresh until the worker is gone or another session takes the
+    role, shown or not. A role that no
     stage stands for (also every role without `stages`, and a card's own agents) is a
     label with the same two parts. A stage without a worker is as before.
 - **Rows**, 28px each: the id (`dim`), the title (12.5px, one line), `×N` in

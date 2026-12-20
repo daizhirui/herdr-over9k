@@ -33,7 +33,7 @@
 // a label for each agent and what it waits for.
 // Workers (decision 308): no agent's facts show by themselves. A stage with a worker, or a role label
 // where there is no stage for it, is a pill in two parts: its name opens the details below (terminal,
-// round, kept, coding agent, model, effort, earlier launches), ↗ goes to the terminal of the session now. Ready: drafts design marked `ready` that are in no set;
+// round, kept, coding agent, model, effort, launch time, earlier launches), ↗ goes to the terminal of the session now. Ready: drafts design marked `ready` that are in no set;
 // while `auto_ready` is off its head says that they wait for it. An aq without `sets`: no such groups.
 // What else aq knows (queue_panel.zh 2.3 item 7), each only when the field is there: a task's
 // `merge_test` on its row, the last test of each integration branch and the slots that are not set up
@@ -299,11 +299,17 @@ const STAGE_WORKERS = { "card review": "task_set_reviewer", impl: "worker", runs
 const LAUNCH_ROLES = { task_set_reviewer: "task-set-reviewer", reviewer: "review", review_verifier: "review-verifier",
   impl_verifier: "impl-verifier" };
 const launchOrder = (a, b) => (Date.parse(a.time) || 0) - (Date.parse(b.time) || 0) || (a.round || 0) - (b.round || 0);
+// A session's agent, model and effort are those of the newest launch at its terminal, whoever launched it. The set's own
+// newest launch there started the session only when the three agree: else the terminal was taken again since, and that
+// launch is history. A session without the fields (an older `aq`) agrees with any.
+const startedSession = (launch, session) =>
+  ["coding_agent", "model", "effort"].every((k) => session[k] === undefined || (launch[k] || "") === (session[k] || ""));
 // What is known of a role: its session now, the launch that started that session and the other launches. null: the role
 // has had no worker. `identity` changes when another session takes the role.
 function workerOf(field, session, launches) {
   const sorted = [...launches].sort(launchOrder);
-  const current = (session && sorted.filter((l) => l.terminal === session.terminal).pop()) || null;
+  const last = session && sorted.filter((l) => l.terminal === session.terminal).pop();
+  const current = last && startedSession(last, session) ? last : null;
   const earlier = sorted.filter((l) => l !== current);
   if (!session && !earlier.length) return null;
   const identity = session
@@ -953,6 +959,7 @@ export default class Queue extends View {
     this.projects = next;
     refreshNoteTabs(next);
     this.prunePicked();
+    this.pruneWorkers();
     this.syncMaxHours();
     cx.notify();
     if (this.roleOpen) cx.spawn(async (cx) => this.loadRoleUsage(cx));
@@ -990,6 +997,21 @@ export default class Queue extends View {
     data.project.notes = localNotesPath(remote, remote, local);
     for (const task of data.tasks ?? []) {
       if (task.files) task.files = Object.fromEntries(Object.entries(task.files).map(([k, path]) => [k, localNotesPath(path, remote, local)]));
+    }
+  }
+
+  // Open details are dropped as soon as a read says their session is gone or replaced, drawn or not (decision 308): a
+  // later session that looks the same then stays closed. A read that failed says nothing.
+  pruneWorkers() {
+    for (const [folder, { data }] of Object.entries(this.projects)) {
+      if (!data) continue;
+      const now = new Map();
+      const add = (owner, workers) => workers.filter(Boolean).forEach((w) => now.set(`${folder}|${owner}|${w.field}`, w.identity));
+      for (const set of data.sets ?? []) add(set.id, Object.keys(SESSION_NAMES).map((field) => setWorker(set, field)));
+      for (const task of data.tasks ?? []) add(task.id, taskWorkers(task, setOf(data, task)));
+      for (const [slot, identity] of this.openWorkers) {
+        if (slot.startsWith(`${folder}|`) && now.get(slot) !== identity) this.openWorkers.delete(slot);
+      }
     }
   }
 
@@ -1608,7 +1630,7 @@ export default class Queue extends View {
       const line = (text) => div().whitespace_normal().child(text);
       const now = session
         ? [`Terminal: ${session.terminal}`, ...(current ? [`Round: ${current.round}`] : []), `Kept: ${keptWords(session.kept)}`,
-          ...agentLines(session)].map(line)
+          ...agentLines(session), ...(current ? [`Launched: ${fmtTime(current.time)}`] : [])].map(line)
         : [line("No worker now")];
       return v_flex().id(`worker-${slot}`).pl(8).gap(1).border_l(2).border_color(t.border).text_size(10.5)
         .line_height("15px").text_color(t.muted)
