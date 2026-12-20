@@ -69,7 +69,7 @@ a 10px radius. Colours are theme names.
   its state as a badge (Pending `ansi3`, Addressing `ansi4`), its role and task,
   the message as plain text, "reply in terminal <address>", "its work ended" or
   "worker replaced" when so, and why it was not continued. **Address** (on a
-  Pending one) goes to that terminal and runs `aq queue ask-user --address <id>`;
+  Pending one) goes to that terminal and runs `aq messages ask-user --address <id>`;
   on an Addressing one the button is **Go to terminal**. A click answers and
   approves nothing. "Resolved N" shows the resolved ones. A command's error stands
   under its question. The box scrolls past 240px.
@@ -86,7 +86,7 @@ a 10px radius. Colours are theme names.
   (by name), then **All**.
 - **Session line**, under the tabs, 11px `dim`, only in a space on another computer
   that no slot matches: "Session on <machine>: showing <project>".
-- **Groups**: Needs you, Blocked, To review, Ready, one per task set, Set review, In
+- **Groups**: Needs you, Blocked, Ready, one per task set, Set review, In
   progress, Drafts, and Done (folded, with a chevron and its count). Each but a task
   set's has a 26px head in 11px `dim` with its count.
   - **Ready:** the cards design marked finished that are in no task set yet. While
@@ -281,18 +281,24 @@ Give the panes' block `"size": { "weight": 1 }` too. Opening sets both weights t
   too when the project doesn't merge on its own (`auto_merge` off). Exp tasks
   end at verified, review and analysis tasks at reviewed.
 - **Task sets** are `sets` of `aq status --json` (the sets that are not over). The
-  cards of a set with more than one card show only under it, except one that waits to
-  be reviewed, which stays in To review. The header's counts still count every task
-  by its state.
+  cards of a set with more than one card show only under it. The header's counts still
+  count every task by its state.
 - **A field an older `aq` doesn't have** is not shown: without `sets` the list is as
   before, and the `auto_ready` and `merge_test` switches are hidden without theirs.
 - **Buttons:**
   - proposed: Approve (`aq task approve`), a reason box and Reject (`aq task reject`).
   - proposed-drop: Drop (`aq task approve`) or Keep the task (`aq task reject`).
-  - verified impl without auto-merge: Keep (`aq task keep`).
+  - verified impl without auto-merge, or whose merge stopped without a conflict: Merge
+    (`aq task approve`). On a card of a task set it merges the whole set: offered once
+    every card is verified, and a first click names the set and its cards before
+    Confirm merge or Cancel.
+  - merged, or a verified exp task: Revert (`aq task revert`), which lists what it takes
+    back before Confirm revert.
+  - Each approval passes `--expect <status>`, so a button shown for one state does not
+    act on another.
   - Switches: `auto_ready`, `auto_merge` and `merge_test` take one click; turning
     `auto_impl` or `auto_decide` on takes a second (`aq queue set <key> on|off`).
-  - Messages for design: Send (`aq inbox --send`), Dismiss (`aq inbox --dismiss`) and
+  - Messages for design: Send (`aq messages inbox --send`), Dismiss (`aq messages inbox --dismiss`) and
     the switch (`aq queue set auto_messages on|off`), one click each. They are yours
     alone, so they ask for the aq password as the other such buttons do; a command
     that fails shows its error under the header.
