@@ -59,7 +59,7 @@ const queue = () => ({ queue: true, data: { cli: 3, project, tasks: [] }, checke
 const view = Object.assign(Object.create(Queue.prototype), {
   mode: "here", here: "/p", session: null, view: "list", open: null, projects: { "/p": queue(), "/q": queue() },
   graphs: {}, graphOpen: {}, search: InputState.new(), errors: {}, busy: new Set(), picked: new Set(),
-  doneOpen: false, disk: {}, machines: [], clean: {}, openKinds: new Set(), grants: new Map(), ask: null,
+  doneOpen: false, disk: {}, machines: [], clean: {}, openKinds: new Set(), openWorkers: new Map(), grants: new Map(), ask: null,
   scroll: ScrollHandle.new(), reason: InputState.new(), maxHoursInput: InputState.new(),
   roleOpen: false, roleRange: "all", roleChart: false, roleScroll: ScrollHandle.new(), roleUsage: null, roleSeq: 0,
 });
