@@ -1,12 +1,14 @@
 // Over9k's clone of the shipped confirm: asks before closing spaces, tabs and terminals,
 // and says what ends ("2 terminals, 1 agent"), not how many tabs. Opened as a
 // dialog with props { spaces?, tabs?, panes? } (ids); close-plan.js works out
-// the commands. Enter confirms, Esc cancels.
+// the commands. Enter confirms, Esc cancels. A confirmation plans again from the
+// same ids: when the picks now reach a terminal it did not name (one that came
+// since), it asks again and closes nothing.
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { run, props, closeOverlay, theme } from "herdr";
-import { plan, plural } from "./close-plan.js";
+import { props, closeOverlay, theme } from "herdr";
+import { plan, plural, apply, confirmedBy } from "./close-plan.js";
 
 export default class CloseConfirm extends View {
   init(_props, cx) {
@@ -15,9 +17,15 @@ export default class CloseConfirm extends View {
     this.plan = plan(props() ?? {});
   }
 
-  yes() {
+  yes(cx) {
+    const now = plan(props() ?? {});
+    if (!confirmedBy(now, this.plan)) {
+      this.plan = now;
+      cx?.notify();
+      return;
+    }
     closeOverlay(props().overlay);
-    for (const c of this.plan.commands) run(c.name, c.args);
+    apply(now);
   }
 
   render(cx) {
@@ -28,14 +36,15 @@ export default class CloseConfirm extends View {
     const ends = and([p.terminals && plural(p.terminals, "terminal"), p.agents && plural(p.agents, "agent")].filter(Boolean));
     const names = p.spaceNames.length > 3 ? [...p.spaceNames.slice(0, 3), `${p.spaceNames.length - 3} more`] : p.spaceNames;
     const still = !p.working ? "" : p.working === p.agents ? (p.agents === 1 ? "It's still working." : "They're still working.") : `${p.working} of them still working.`;
-    const detail = [ends ? `Ends ${ends}.` : "Nothing running ends.", still, names.length ? `Closes ${and(names)}.` : ""].filter(Boolean).join(" ");
+    const kept = p.parked ? `Keeps ${plural(p.parked, "terminal")} running, out of view.` : "";
+    const detail = [ends ? `Ends ${ends}.` : "Nothing running ends.", still, kept, names.length ? `Closes ${and(names)}.` : ""].filter(Boolean).join(" ");
     const button = (id, label, bg, fg, onClick) =>
       h_flex().id(id).h(32).px(14).items_center().rounded(8).border_1().border_color(id === "no" ? t.input : bg).bg(bg).text_color(fg).cursor_pointer().hover((s) => s.opacity(0.88)).on_click(onClick).child(label);
     return v_flex()
       .id("over9k-close")
       .track_focus(this.handle)
       .on_key_down((e, cx) => {
-        if (e.key === "enter") this.yes();
+        if (e.key === "enter") this.yes(cx);
         else if (e.key === "escape") closeOverlay(props().overlay);
         else return;
         cx.stop_propagation();
@@ -54,7 +63,7 @@ export default class CloseConfirm extends View {
           .gap(8)
           .text_size(12)
           .child(button("no", "Cancel", t.raised, t.foreground, () => closeOverlay(props().overlay)))
-          .child(button("yes", "Close", t.solid, t.solid_foreground, () => this.yes())),
+          .child(button("yes", "Close", t.solid, t.solid_foreground, (_e, cx) => this.yes(cx))),
       );
   }
 }
