@@ -38,7 +38,7 @@ const KINDS = ["card", "result", "review", "verify", "verification", "analysis"]
 const LABELS = { card: "Card", result: "Result", review: "Review", verify: "Finding check", verification: "Acceptance", analysis: "Analysis" };
 const FOLDER_OF = { card: "tasks", result: "results", review: "review", verify: "review", verification: "results", analysis: "results" };
 const SUFFIX = { verify: ".verify", verification: ".verification", analysis: ".analysis" };
-const notePath = (root, kind, id = "t1") => `${root}/${FOLDER_OF[kind]}/${id}${SUFFIX[kind] ?? ""}.md`;
+const notePath = (root, kind, id = "t1", round = 0) => `${root}/${FOLDER_OF[kind]}/${id}${SUFFIX[kind] ?? ""}${round ? `.r${round}` : ""}.md`;
 const alpha = { folder: "/work/alpha", name: "alpha", local: "/Users/me/My Notes é/alpha", remote: "/Users/me/My Notes é/alpha" };
 const beta = { folder: "/work/beta", name: "beta", local: "/Users/me/My Notes é/beta 笔记", remote: "/srv/notes/beta" };
 const projects = [alpha, beta];
@@ -60,10 +60,13 @@ files.set(`${beta.folder}/.aq/merged.json`, JSON.stringify({
   aq_notes: beta.local, daemon_machine: "box", machines: { box: { herdr: "box", repo: "/srv/beta" } },
 }));
 
-const taskFiles = (p, kinds, id = "t1") => Object.fromEntries(kinds.map((kind) => [kind, notePath(p.remote, kind, id)]));
+// The round of the numbered copy aq links for a kind of t1, when the live file has been rotated away (decision 396).
+const roundsOf = { [alpha.folder]: {}, [beta.folder]: {} };
+const taskFiles = (p, kinds, id = "t1") => Object.fromEntries(kinds.map((kind) => [kind, notePath(p.remote, kind, id, roundsOf[p.folder]?.[kind])]));
 const kindsOf = { [alpha.folder]: KINDS, [beta.folder]: KINDS };
-const status = (p) => ({
-  cli: 3, project: { path: p.folder, notes: p.remote, running: true },
+// The summary has no rows: they come from `task ls`, as aq gives them (decision 368).
+const status = (p) => ({ cli: 3, project: { path: p.folder, notes: p.remote, running: true } });
+const taskRows = (p) => ({
   tasks: [
     { id: "t1", title: `${p.name} first`, role: "impl", status: "approved", fails: 0, files: taskFiles(p, kindsOf[p.folder]) },
     { id: "t2", title: `${p.name} conflicted`, role: "impl", status: "verified", fails: 0, files: {}, merge_conflict: true, resolved_by: "t1" },
@@ -138,6 +141,8 @@ const modules = {
       const project = options.on === "box" ? beta : projects.find((p) => p.folder === folder);
       const cli = args.slice(args.indexOf("-c") + 3);
       if (cli[0] === "status") return ok(JSON.stringify(status(project)));
+      if (cli[0] === "task" && cli[1] === "ls") return ok(JSON.stringify(taskRows(project)));
+      if (cli[0] === "task-set" && cli[1] === "ls") return ok(JSON.stringify({ sets: [] }));
       if (cli[0] === "report" && cli[1] === "graph") {
         return ok(JSON.stringify({ rows: [{ id: "t1", title: `${project.name} first`, status: "approved", col: 0, lanes_in: [], lanes_out: [] }] }));
       }
@@ -248,11 +253,11 @@ const texts = () => all(reader.render()).filter((node) => node.markdown !== null
 const shownText = () => texts().map((node) => node.markdown).join("\n");
 const state = () => all(reader.render()).find((node) => ["note-loading", "note-empty", "note-error"].includes(node.key));
 const selectedTab = () => all(reader.render()).filter((node) => String(node.key).startsWith("note-tab-") && node.calls.bg).map((node) => node.key.slice("note-tab-".length));
-const assertShows = (p, kind) => {
+const assertShows = (p, kind, round = 0) => {
   const title = words(reader.byId("note-title"));
   for (const part of [p.name, "t1", `${p.name} first`]) assert.ok(title.includes(part), `${part} in ${title}`);
   assert.deepEqual(selectedTab(), [kind]);
-  assert.ok(scrollArea().key.includes(notePath(p.local, kind)), scrollArea().key);
+  assert.ok(scrollArea().key.includes(notePath(p.local, kind, "t1", round)), scrollArea().key);
   assert.ok(shownText().includes(`# ${p.name} ${kind}`), `${p.name} ${kind}`);
 };
 const openWatches = () => host.watches.filter((w) => !w.done && w.dir.includes("My Notes"));
@@ -624,6 +629,60 @@ assert.deepEqual(await opened(), [["open", [url]]]);
 host.openCodes = [1, 1];
 assert.deepEqual(await opened(), [["open", [url]], ["xdg-open", [url]], ["open", [shown]]]);
 assert.equal(host.ran.filter(([name]) => name.startsWith("terminal.") || name === "pane.close" || name === "pane.split").length, 0);
+await dismiss.Close();
+
+// A rework moves the live review and result to numbered copies, and the next round writes a new live file. The
+// links keep the selected kind throughout: the row button, the open tab, its content and the Obsidian target.
+const roundOf = (p) => roundsOf[p.folder];
+const putRound = (p, kind, round, from = 0) => {
+  host.files.delete(notePath(p.local, kind, "t1", from));
+  host.files.set(notePath(p.local, kind, "t1", round), `${body(p, kind)}\nround ${round || "live"} of ${p.name} ${kind}`);
+  roundOf(p)[kind] = round || undefined;
+};
+const settleAt = async () => { await panel.view.load(panel.cx); await reader.tick(); await reader.tick(2000); };
+const assertLinks = async (p, kind, round) => {
+  const shownPath = notePath(p.local, kind, "t1", round);
+  assertShows(p, kind, round);
+  assert.ok(shownText().includes(`round ${round || "live"} of ${p.name} ${kind}`) || !round && !shownText().includes("round "), shownText().slice(-80));
+  await openRow(p);
+  const row = panel.byId(linkOf(p, kind));
+  assert.ok(row, `the ${kind} button of ${p.name} stays`);
+  host.execs.length = 0;
+  await reader.click("note-obsidian");
+  assert.deepEqual(host.execs.filter(([command]) => command === "open"), [["open", [`obsidian://open?path=${encodeURIComponent(shownPath)}`]]]);
+};
+await openFrom(alpha, "review");
+await assertLinks(alpha, "review", 0);
+await openFrom(beta, "review");
+const betaShown = shownText();
+await openFrom(alpha, "review");
+putRound(alpha, "review", 2);
+putRound(alpha, "result", 2);
+await settleAt();
+await assertLinks(alpha, "review", 2); // the open tab follows the live file to its numbered copy
+await panel.click(linkOf(alpha, "review")); // the row button opens the same copy
+await reader.tick();
+assertShows(alpha, "review", 2);
+putRound(alpha, "result", 3, 2); // a result of another round
+await settleAt();
+await reader.click("note-tab-result");
+await assertLinks(alpha, "result", 3);
+await reader.click("note-tab-review");
+await assertLinks(alpha, "review", 2);
+await openFrom(beta, "review"); // the other project is not touched by alpha's rounds
+assert.equal(shownText(), betaShown);
+assertShows(beta, "review");
+await openFrom(alpha, "review");
+putRound(alpha, "review", 0, 2); // the next round writes the review again
+await settleAt();
+await assertLinks(alpha, "review", 0);
+await reader.click("note-tab-result");
+await assertLinks(alpha, "result", 3);
+putRound(alpha, "result", 0, 3);
+await settleAt();
+await assertLinks(alpha, "result", 0);
+await openFrom(beta, "review");
+assert.equal(shownText(), betaShown);
 await dismiss.Close();
 
 // A file's two handles are made when it is selected. Each view of each file of each project keeps
