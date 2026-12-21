@@ -5,7 +5,7 @@ import { h_flex, Popup } from "gpui-base";
 import { agents, run, openOverlay, theme, window, setShared, layout, settings, readTextFile, checking } from "herdr";
 // Folders in one form on Windows (paths.js; over9k's, copied).
 import { spaces, panes, shared, home, exec } from "./paths.js";
-import { plan, asks } from "./close-plan.js";
+import { plan, asks, apply } from "./close-plan.js";
 import { agentTask } from "./agent-name.js";
 
 // Closing a tab asks first only when it is its space's last (the space goes too)
@@ -14,7 +14,7 @@ import { agentTask } from "./agent-name.js";
 // and agents end.
 function closeAsk(picked) {
   const p = plan(picked);
-  if (!asks(p)) for (const c of p.commands) run(c.name, c.args);
+  if (!asks(p)) apply(p);
   else openOverlay({ mod: "over9k-close", kind: "dialog", width: 380, height: 150, props: picked });
 }
 

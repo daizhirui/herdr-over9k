@@ -16,7 +16,7 @@ import { v_flex, h_flex } from "gpui-base";
 import { machines, agents, setAgentOrder, run, openOverlay, hc, appHome, readTextFile, theme, setShared, watchFolder, window, layout, notify, nextCommand } from "herdr";
 // Folders in one form on Windows (paths.js), from Herdr, from scripts and from what's stored.
 import { spaces, panes, terminals, focused, home, shared, exec, fix } from "./paths.js";
-import { plan, asks, plural } from "./close-plan.js";
+import { plan, asks, plural, apply } from "./close-plan.js";
 import { codexTitle, agentTask, isCodex, sentenceCase } from "./agent-name.js";
 import { toggleChat, chatPane, chatTerminal } from "./chat-mode.js";
 
@@ -41,7 +41,7 @@ const python = (args) => (PY ??= exec("python3", ["-c", "1"]).then((r) => (r?.co
 // at once, as Herdr does (close-plan.js: asks).
 function closeAsk(picked) {
   const p = plan(picked);
-  if (!asks(p)) for (const c of p.commands) run(c.name, c.args);
+  if (!asks(p)) apply(p);
   else openOverlay({ mod: "over9k-close", kind: "dialog", width: 380, height: 150, props: picked });
 }
 
