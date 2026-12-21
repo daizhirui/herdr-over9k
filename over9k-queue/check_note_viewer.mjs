@@ -634,16 +634,23 @@ await dismiss.Close();
 // A rework moves the live review and result to numbered copies, and the next round writes a new live file. The
 // links keep the selected kind throughout: the row button, the open tab, its content and the Obsidian target.
 const roundOf = (p) => roundsOf[p.folder];
+// What each rewritten file says, so a reader that shows an older body is caught.
+const marks = new Map();
 const putRound = (p, kind, round, from = 0) => {
+  const written = notePath(p.local, kind, "t1", round);
+  const mark = `round ${round || "live"} of ${p.name} ${kind}`;
   host.files.delete(notePath(p.local, kind, "t1", from));
-  host.files.set(notePath(p.local, kind, "t1", round), `${body(p, kind)}\nround ${round || "live"} of ${p.name} ${kind}`);
+  host.files.set(written, `${body(p, kind)}\n${mark}`);
+  marks.set(written, mark);
   roundOf(p)[kind] = round || undefined;
 };
 const settleAt = async () => { await panel.view.load(panel.cx); await reader.tick(); await reader.tick(2000); };
 const assertLinks = async (p, kind, round) => {
   const shownPath = notePath(p.local, kind, "t1", round);
   assertShows(p, kind, round);
-  assert.ok(shownText().includes(`round ${round || "live"} of ${p.name} ${kind}`) || !round && !shownText().includes("round "), shownText().slice(-80));
+  // A file written by this section shows its own mark; the first live file has none and must show no mark.
+  if (marks.has(shownPath)) assert.ok(shownText().includes(marks.get(shownPath)), `${marks.get(shownPath)} in ${shownText().slice(-80)}`);
+  else assert.ok(!shownText().includes("round "), shownText().slice(-80));
   await openRow(p);
   const row = panel.byId(linkOf(p, kind));
   assert.ok(row, `the ${kind} button of ${p.name} stays`);
@@ -673,14 +680,21 @@ await openFrom(beta, "review"); // the other project is not touched by alpha's r
 assert.equal(shownText(), betaShown);
 assertShows(beta, "review");
 await openFrom(alpha, "review");
-putRound(alpha, "review", 0, 2); // the next round writes the review again
+putRound(alpha, "result", 0, 3); // the next round writes the result first: Review stays on its numbered copy
+await settleAt();
+await assertLinks(alpha, "review", 2);
+await panel.click(linkOf(alpha, "result"));
+await reader.tick();
+await assertLinks(alpha, "result", 0);
+await reader.click("note-tab-review");
+await assertLinks(alpha, "review", 2);
+putRound(alpha, "review", 0, 2); // then it writes the review: its live path returns
 await settleAt();
 await assertLinks(alpha, "review", 0);
 await reader.click("note-tab-result");
-await assertLinks(alpha, "result", 3);
-putRound(alpha, "result", 0, 3);
-await settleAt();
 await assertLinks(alpha, "result", 0);
+await reader.click("note-tab-review");
+await assertLinks(alpha, "review", 0);
 await openFrom(beta, "review");
 assert.equal(shownText(), betaShown);
 await dismiss.Close();
