@@ -2,7 +2,7 @@
 // the panel-body stack, id "queue"; over9k-tabs and over9k-pane have its button).
 // Design note: queue_panel.zh (2.1–2.4).
 // The panel is only a face for `aq`: every change of state is an `aq` command
-// (task approve, task reject, queue ensure), run with AQ_PROJECT set to the project; it never
+// (task approve, task reject, task ready, queue ensure), run with AQ_PROJECT set to the project; it never
 // writes a task file. `aq` and `disk_watch` are found on the PATH of the user's shell,
 // here and on other machines (decision 182). What it shows comes from the summary
 // `aq status --json`, the unfinished rows `aq task ls --json` and `aq task-set ls --json`
@@ -93,6 +93,8 @@
 // Revert (decision 145): an opened merged task, or verified exp task, has it. It runs
 // `aq task revert <id> --list --json` and shows the list of what would be taken back; Confirm then
 // runs `aq task revert <id> --yes`.
+// Mark ready (decision 439): an opened draft that is not ready and in no task set has it. It runs `aq task ready <id>`,
+// design's command, so it needs no admin grant. aq's warnings show in the opened row.
 // User-only buttons (approve, reject, merge, drop, revert, the auto_ready / auto_impl / auto_decide / auto_merge /
 // merge_test / max-hours / auto_messages switches, Send, Dismiss, Start, and the goal's: saving Set or Edit, Resume and
 // Cancel goal) need an admin grant (decisions 66–72): with none that is still
@@ -222,6 +224,8 @@ const diskWatch = (folder, machine, args, opts = {}) => (machine
 
 const parse = (text) => { try { return JSON.parse(text); } catch { return null; } };
 const errText = (r, fallback) => ((r?.stderr ?? "").trim() || (r?.stdout ?? "").trim() || fallback);
+// The warning lines `aq task ready` printed (`warning: <id>: ...`), one text; "" with none.
+const warningText = (r) => (r?.stdout ?? "").split("\n").filter((line) => line.startsWith("warning:")).join("\n");
 // What `aq queue running` said: true or false; undefined for an answer that says neither (a failed or timed-out check,
 // an `aq` without the command).
 const runningOf = (r) => {
@@ -706,6 +710,7 @@ export default class Queue extends View {
     this.inbox = {}; // folder -> the waiting messages with their texts, while a kind of them is open
     this.answered = {}; // folder -> the answered questions of the last day, while they show
     this.errors = {}; // "folder|id" -> a failed command's error output
+    this.warnings = {}; // "folder|id" -> the warnings of a Mark ready that aq accepted (decision 439)
     this.busy = new Set(); // "folder|id" while its command runs
     this.reason = InputState.new({ placeholder: "Reason (optional)" });
     this.disk = {}; // machine ("" for this one) -> disk_watch check --json, or { error }
@@ -1408,6 +1413,25 @@ export default class Queue extends View {
     cx.notify();
   }
 
+  // Mark ready (decision 439): `aq task ready <id>` in the queue of the row. It is design's command, not a user-only
+  // one: no admin grant. aq checks the card and may put it into a task set at once. Its error, or its warnings, show
+  // under the row, and the panel reads aq again either way. A click while it runs sends nothing.
+  markReady(folder, id, cx) {
+    const key = `${folder}|${id}`;
+    if (this.busy.has(key)) return;
+    this.busy.add(key);
+    delete this.errors[key];
+    delete this.warnings[key];
+    cx.spawn(async (cx) => {
+      const r = await aq(folder, ["task", "ready", id], { timeout: 120000 }).catch((e) => ({ code: -1, stderr: String(e) }));
+      this.busy.delete(key);
+      if (r?.code !== 0) this.errors[key] = errText(r, "aq task ready failed");
+      else if (warningText(r)) this.warnings[key] = warningText(r);
+      await this.load(cx);
+    });
+    cx.notify();
+  }
+
   // Revert, first half: `aq task revert <id> --list --json` (never asks, changes nothing);
   // its list shows under the row, and Confirm runs the second half (`--yes`).
   revertList(folder, id, cx) {
@@ -1773,6 +1797,10 @@ export default class Queue extends View {
         ];
         return [button(`revert-${id}`, "Revert", (cx) => this.revertList(folder, id, cx), t.ansi1)];
       }
+      // A draft design has not marked ready and no task set has (decision 439). A held one too: it stays held.
+      if (task.status === "draft" && task.ready !== true && !task.set_id) return [
+        button(`ready-${folder}|${id}`, "Mark ready", (cx) => this.markReady(folder, id, cx), t.accent),
+      ];
       if (task.status === "proposed") return [
         button(`approve-${id}`, "Approve", (cx) => this.act(folder, id, ["task", "approve", id, "--expect", "proposed"], cx), t.accent),
         Input.new(this.reason).flex_1().min_w(80).h(22).px(6).rounded(5).bg(t.raised).text_size(11.5).text_color(t.foreground),
@@ -1858,7 +1886,9 @@ export default class Queue extends View {
               .child(`${st.how} ${st.id} (${statusLabel(st.status, readyOf(tasks, st.id))})${st.reason ? `: ${st.reason}` : ""}${st.how === "skip" && st.note ? ` [${st.note}]` : ""}`)))))
           .when(Boolean(why), (el) => el.child(div().id(`reason-${key}`).text_size(11.5).line_height("16px")
             .text_color(t.ansi3).whitespace_normal().child(why)))
-          .when(acts.length > 0, (el) => el.child(h_flex().gap(6).items_center().children(acts)));
+          .when(acts.length > 0, (el) => el.child(h_flex().gap(6).items_center().children(acts)))
+          .when(Boolean(this.warnings[key]), (el) => el.child(div().id(`warnings-${key}`).text_size(11.5).line_height("16px")
+            .text_color(t.ansi3).whitespace_normal().child(this.warnings[key])));
     };
 
     // The search's matches. When the one the view is at is gone (another project, a refresh) or the
