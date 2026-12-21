@@ -735,6 +735,7 @@ export default class Queue extends View {
     this.answeredOpen = false; // the resolved questions show
     this.openKinds = new Set(); // `${folder}|${kind}`: the kinds of waiting message whose texts show
     this.openWorkers = new Map(); // `folder|owner|role` -> the identity of the session its open details are for
+    this.openLevels = new Set(); // `folder|set` (and `folder|set|shared`): the impl level details that show (decision 433)
     this.grants = new Map(); // machine ("" for this one) -> { file, expires, folder, route }: this process's token file there (aq's grants are not per project)
     this.remoteDirs = new Map(); // private temp folders on other machines: dir -> { on, deleteAt }
     this.herdrMachines = null; // every name `hc machine ls` lists (this computer is not one), once read
@@ -1745,6 +1746,7 @@ export default class Queue extends View {
       .when(Boolean(set.branch), (el) => el.child(div().whitespace_normal().child(`branch ${set.branch}`)))
       .children(rolePills(owner, unstagedWorkers(set)))
       .when(Boolean(set.waits), (el) => el.child(div().text_color(t.ansi3).whitespace_normal().child(`waits for: ${set.waits}`)))
+      .children(levelBody(set, owner))
       .children(recoveriesAt(folderOf(owner), set.id));
     const setColor = (s) => ({ "merge conflict": [t.ansi1], "merge test failed": [t.ansi1], "review failed": [t.ansi1], waiting: [t.ansi3], proposed: [t.ansi3], "proposed-drop": [t.ansi3], passed: [t.muted], approved: [t.ansi4, "border"], verified: [t.ansi2, "border"] }[s] ?? [t.ansi4]);
     // A step of a set's strip: filled while running, passed or failed; grey when not reached.
@@ -1761,6 +1763,52 @@ export default class Queue extends View {
     // A set with stages: line 1 (with what `after` adds to it), the strip, the open details and what it waits for.
     // A held set's mark: who, when and why on hover.
     const heldMark = (set, key) => div().id(`set-held-${key}`).flex_none().tooltip(heldLine(set.held)).child(badge("held", t.ansi3));
+    // The impl levels of an impl set (decision 433): Suggested and Selected side by side, also before the first launch
+    // and with the details folded. A click opens the details. A flat config entry shows its model, never a guessed level.
+    const levelName = (l) => (!l ? "-" : l.level ? l.level.toUpperCase() : `${l.model} ${l.effort || ""}`.trim());
+    const levelMark = (set, key) => {
+      const lv = set?.impl_levels;
+      if (!lv) return [];
+      const open = this.openLevels.has(key);
+      return [div().id(`set-levels-${key}`).flex_none().cursor_pointer().hover((s) => s.opacity(0.75))
+        .when(Boolean(lv.selected_error), (el) => el.tooltip(lv.selected_error))
+        .on_click((_e, cx) => { cx.stop_propagation(); if (open) this.openLevels.delete(key); else this.openLevels.add(key); cx.notify(); })
+        .child(badge(`Suggested ${(lv.suggested || "-").toUpperCase()} · Selected ${levelName(lv.selected)}`, lv.selected_error ? t.ansi1 : t.accent))];
+    };
+    const scopeText = (sc) => `${sc.cards} cards · F ${sc.files} · S ${sc.shared} · T ${sc.tests} · A ${sc.acceptance}`;
+    // The details: the worker now and the next launch, the last report with its reasons, missing inputs and shared
+    // paths (each with its cards), the scope of each impl round, the live work, and the user's select and clear.
+    const levelBody = (set, key) => {
+      const lv = set?.impl_levels;
+      if (!lv || !this.openLevels.has(key)) return [];
+      const folder = key.slice(0, key.lastIndexOf("|")), tuple = (l) => l && `${l.agent} ${l.model} ${l.effort || ""}`.trim();
+      const line = (label, text) => (text ? [h_flex().gap(6).items_start().child(div().flex_none().w(72).text_color(t.dim).child(label))
+        .child(div().flex_1().min_w(0).whitespace_normal().child(String(text)))] : []);
+      const report = lv.report || {}, shared = Object.entries(report.shared_paths || {}), live = lv.live, sharedKey = `${key}|shared`;
+      const busy = this.busy.has(`${folder}|${set.id}`), err = this.errors[`${folder}|${set.id}`];
+      const model = (args) => (cx) => this.act(folder, set.id, ["task-set", "model", set.id, ...args, "--expect", lv.version], cx);
+      const failure = live?.failure;
+      return [v_flex().id(`levels-${key}`).pl(8).gap(1).border_l(2).border_color(t.border).text_size(10.5).line_height("15px").text_color(t.muted)
+        .children(line("Current", lv.current && `${tuple(lv.current)} · round ${lv.current.round}`))
+        .children(line("Next launch", lv.next_launch ? `${tuple(lv.next_launch)} · ${levelName(lv.next_launch)} · ${lv.next_launch.source}` : lv.selected_error))
+        .children(line("Apply", lv.apply))
+        .children(line("Scope", report.revision && scopeText(report)))
+        .children(line("Why", report.suggestion && (report.suggestion.reasons || []).join(" · ")))
+        .children(Object.entries(report.missing || {}).flatMap(([card, what]) => line("Missing", `${card}: ${what.join(", ")}`)))
+        .when(shared.length > 0, (el) => el.child(link(`levels-shared-${key}`, `${this.openLevels.has(sharedKey) ? "▾" : "▸"} Shared paths (${shared.length})`, (cx) => {
+          if (this.openLevels.has(sharedKey)) this.openLevels.delete(sharedKey); else this.openLevels.add(sharedKey);
+          cx.notify();
+        })))
+        .children(this.openLevels.has(sharedKey) ? shared.map(([path, cards], i) => div().id(`levels-path-${key}-${i}`).pl(8).whitespace_normal().child(`${path}: ${cards.join(", ")}`)) : [])
+        .children((lv.rounds || []).flatMap((r) => line(`Round ${r.round}`, `${scopeText(r)} (${fmtTime(r.at)})`)))
+        .children(line("Running", live && `${fmtTime(live.first_round?.start)} → ${live.first_round?.end ? fmtTime(live.first_round.end) : "…"} · rounds done ${live.rounds_done}`))
+        .children(line("Returns", live && Object.entries(live.returns || {}).filter(([, n]) => n > 0).map(([c, n]) => `${c} ${n}`).join(", ")))
+        .children(line("Last failure", failure && `${failure.cause}: ${failure.reason}${failure.cards?.length ? ` (${failure.cards.join(", ")})` : ""} · ${failure.evidence || "no evidence recorded"}`))
+        .when(!set.done, (el) => el.child(h_flex().id(`levels-controls-${key}`).flex_wrap().gap(3).pt(2).children(busy ? [div().text_color(t.dim).child("Running…")]
+          : [...["l1", "l2", "l3", "l4"].map((l) => button(`level-${l}-${key}`, l.toUpperCase(), model(["--level", l]), lv.selection?.level === l ? t.accent : null)),
+            ...(lv.selection?.level ? [button(`level-clear-${key}`, "Clear", model(["--clear"]), t.ansi3)] : [])])))
+        .when(Boolean(err), (el) => el.child(div().text_color(t.ansi1).whitespace_normal().child(err)))];
+    };
     const stagedSet = (set, key, owner, after) => v_flex().gap(3)
       .child(h_flex().id(`set-line-${key}`).flex_wrap().gap(4).items_center().text_size(11).text_color(t.muted)
         .children(setParts(set).flatMap(([name, text], i) => {
@@ -1770,12 +1818,14 @@ export default class Queue extends View {
         }))
         .child(badge(set.state, ...setColor(set.state)))
         .when(Boolean(set.held), (el) => el.child(heldMark(set, key)))
+        .children(levelMark(set, owner))
         .children(after))
       .child(h_flex().id(`set-stages-${key}`).flex_wrap().gap(3).items_center().children(set.stages.map((s) => step(owner, set, s))))
       .children(set.stages.filter((s) => s.progress).map((s) => testProgress(s.progress)))
       .children(detailsOf(owner, set.stages.map((s) => STAGE_WORKERS[s.name] && setWorker(set, STAGE_WORKERS[s.name]))))
       .children(rolePills(owner, unstagedWorkers(set)))
       .when(Boolean(set.waits), (el) => el.child(div().text_size(10.5).text_color(t.ansi3).whitespace_normal().child(`waits for: ${set.waits}`)))
+      .children(levelBody(set, owner))
       .children(recoveriesAt(folderOf(owner), set.id));
 
     // A row's marks: held, with why in the tooltip, and archived.
@@ -1900,6 +1950,11 @@ export default class Queue extends View {
     // The list's rows and set heads that can be scrolled to: element -> "folder|id".
     const marks = new Map();
     const marked = (el, key) => { marks.set(el, key); return el; };
+    // The set of a row whose set has this one card: the row stands for the set, so its head shows the set's levels.
+    const oneCardSet = (folder, task) => {
+      const set = setOf(this.projects[folder]?.data, task);
+      return set && set.cards.length < 2 ? set : null;
+    };
     const row = (r) => {
       const { task, folder, project: proj } = r, machine = machineLabel(task, proj), key = `${folder}|${task.id}`, opened = this.open === key;
       const agent = agentOf(task), fail = task.status === "failed" ? this.failTab(task.id) : null;
@@ -1920,6 +1975,7 @@ export default class Queue extends View {
           .when(!r.staged && Boolean(machine), (el) => el.child(badge(machine)))
           .child(badge(statusLabel(task.status, task.ready) ?? "?", ...statusColor(task.status)))
           .children(marksOf(task, key))
+          .children(!r.inSet && oneCardSet(folder, task) ? levelMark(oneCardSet(folder, task), `${folder}|${task.set_id}`) : [])
           .when((this.projects[folder]?.data?.recoveries ?? []).some((x) => x.ident === task.id || (!r.inSet && x.ident === task.set_id)), (el) => el.child(badge("worker ended", t.ansi3)))
           .when(conflict, (el) => el.child(badge(mergeFailureText(task), t.ansi1)))
           .when(!r.staged && Boolean(task.merge_test), (el) => el.child(badge(`test: ${task.merge_test}`, testColor(testState(task.merge_test)))))
@@ -1974,6 +2030,7 @@ export default class Queue extends View {
           .child(div().flex_none().font_semibold().text_color(t.foreground).child(set.id))
           .child(badge(set.state, ...setColor(set.state)))
           .when(Boolean(set.held), (el) => el.child(heldMark(set, key)))
+          .children(levelMark(set, key))
           .when(Boolean(set.machine), (el) => el.child(badge(set.machine)))
           .child(div().flex_1().min_w(0).text_color(t.dim).child(`${set.cards.length} cards`))
           .when(this.mode === "all", (el) => el.child(project())))
