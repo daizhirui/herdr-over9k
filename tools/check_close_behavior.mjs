@@ -169,7 +169,19 @@ async function planner(file) {
     const h = use(new Host()), s = h.space(), t = h.tab(s, "renamed tab");
     h.term(t, { ...opts, name: "renamed pane" });
     const p = plan({ tabs: [t] });
-    check(`${tag}: ${how} terminal in the last tab closes its space`, [names(p), p.terminals, p.parked], [[`space.close ${s}`], 1, 0]);
+    check(`${tag}: ${how} terminal in the last tab closes its space`, [names(p), p.terminals, p.parked], [[`space.close ${s}`], how === "finished" ? 0 : 1, 0]);
+  }
+  // Only what still runs is counted as ending: a finished terminal and a finished agent close and count nothing.
+  {
+    const h = use(new Host()), s = h.space(), t = h.tab(s);
+    h.term(h.tab(s));
+    const live = h.term(t, { status: "working" }), done = h.term(t, { state: "exited" }), doneAgent = h.term(t, { state: "exited", status: "working" });
+    const p = plan({ tabs: [t] });
+    check(`${tag}: finished terminals in a closed tab are not counted`, [names(p), counts(p), p.ends, asks(p)],
+      [[`tab.close ${t}`], { terminals: 0, agents: 1, working: 1, parked: 0 }, [live.terminal], true]);
+    const q = plan({ panes: [done.pane, doneAgent.pane] });
+    check(`${tag}: closing only finished terminals ends nothing and does not ask`, [names(q), counts(q), q.ends, asks(q)],
+      [[`pane.close ${done.pane}`, `pane.close ${doneAgent.pane}`], { terminals: 0, agents: 0, working: 0, parked: 0 }, [], false]);
   }
   // A2: a mixed tab of three: the parked one parks first, the others close one by one, no tab.close.
   {

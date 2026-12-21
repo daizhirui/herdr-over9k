@@ -21,13 +21,18 @@ function parkedOnClose() {
   return new Set(terminals().filter((k) => k.state === "live" && k.labels?.close_behavior === "park").map((k) => k.address));
 }
 
+// The exact addresses of the terminals Herdr says have ended: closing their pane ends nothing.
+function ended() {
+  return new Set(terminals().filter((k) => k.state && k.state !== "live").map((k) => k.address));
+}
+
 // { commands, spaces, spaceNames, terminals, agents, working, parked, ends, label }:
 // terminals and agents, the ones that end; working, the agents among them still
 // working (or waiting on you); parked, the terminals parked; ends, the addresses
 // that end; label names the one thing picked (a space, a tab, or "this
 // agent"/"this CLI"), else null.
 export function plan(p) {
-  const sp = spaces(), all = panes(), ps = all.filter((x) => x.terminal), keep = parkedOnClose();
+  const sp = spaces(), all = panes(), ps = all.filter((x) => x.terminal), keep = parkedOnClose(), gone = ended();
   const ag = new Set(agents().map((a) => a.pane));
   const busy = new Set(agents().filter((a) => a.status === "working" || a.status === "blocked").map((a) => a.pane));
   const tabOf = new Map(), spaceOf = new Map();
@@ -61,7 +66,8 @@ export function plan(p) {
     }
   for (const s of new Set([...T].map((id) => spaceOf.get(id))))
     if ((s.tabs ?? []).every((t) => T.has(t.id))) { S.add(s.id); s.tabs.forEach((t) => T.delete(t.id)); }
-  const ending = ps.filter((x) => P.has(x.pane) || T.has(x.tab) || S.has(spaceOf.get(x.tab)?.id));
+  // What ends: the closed panes' terminals that still run (one Herdr does not list counts as running).
+  const ending = ps.filter((x) => (P.has(x.pane) || T.has(x.tab) || S.has(spaceOf.get(x.tab)?.id)) && !gone.has(x.terminal));
   const ends = [...new Set(ending.map((x) => x.terminal))];
   const agentCount = new Set(ending.filter((x) => ag.has(x.pane)).map((x) => x.terminal)).size;
   const named = (s) => spaceById.get(s)?.name;
