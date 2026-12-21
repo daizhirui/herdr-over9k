@@ -2330,6 +2330,38 @@ export default class Queue extends View {
         .when(open, (el) => el.child(v_flex().id("notices-body").flex_none().max_h(240).overflow_y_scroll().gap(3).children(notices.map((n) => n.body))));
     };
 
+    // The assignments a worker left unfinished (decisions 351 and 354): each with Resume and New worker next to it.
+    // Both are disabled while a choice runs (`this.busy`, and `state` in the status once the daemon has taken it), so a
+    // second click does nothing and neither does one after a refresh; a failure shows its error and they come back. An
+    // older aq sends no `recoveries`.
+    const recoveryRow = ([f, r]) => {
+      const key = `${f}|${r.id}`, running = this.busy.has(key) || r.state !== "pending";
+      const choice = (name, label) => {
+        const info = r.choices.find((c) => c.choice === name) ?? {};
+        const off = running || info.available === false;
+        return button(`recover-${name}-${key}`, off && this.busy.has(key) ? "Running…" : label, (cx) => {
+          if (!this.busy.has(key) && r.state === "pending" && info.available !== false) this.act(f, r.id, ["queue", "recover-worker", r.id, `--${name}`], cx);
+        }, off ? t.dim : t.accent);
+      };
+      const resume = r.choices.find((c) => c.choice === "resume") ?? {};
+      return v_flex().id(`recovery-${key}`).flex_none().px(10).py(5).gap(2).rounded(6).text_size(11.5).line_height("16px")
+        .child(h_flex().flex_wrap().gap(6).items_center()
+          .child(div().flex_none().font_semibold().child(`${named(f)}${r.id}`))
+          .child(badge("ended", t.ansi3))
+          .child(div().text_color(t.dim).child(`${r.role} · ${r.ident}${r.machine ? ` · ${r.machine}` : ""}`)))
+        .child(div().whitespace_normal().child(`terminal ${r.terminal} ended, not handed in: ${r.unfinished.join(", ")}`))
+        .child(h_flex().flex_wrap().gap(6).items_center().child(choice("resume", "Resume")).child(choice("new", "New worker"))
+          .when(r.state === "working", (el) => el.child(div().text_color(t.dim).child("carrying out the choice…"))))
+        .when(resume.available === false && r.state === "pending", (el) => el.child(div().text_color(t.muted).whitespace_normal().child(`Resume is not available: ${resume.reason}`)))
+        .when(Boolean(r.error), (el) => el.child(div().text_color(t.ansi3).whitespace_normal().child(`last try failed: ${r.error}`)))
+        .when(Boolean(this.errors[key]), (el) => el.child(div().text_color(t.ansi1).whitespace_normal().child(this.errors[key])));
+    };
+    const recovering = shownFolders.flatMap((f) => (this.projects[f]?.data?.recoveries ?? []).map((r) => [f, r]));
+    const recoveriesBox = () => v_flex().id("recoveries").flex_none().mx(8).mt(8).p(2).gap(3).rounded(8).border_1().border_color(t.ansi3)
+      .child(h_flex().id("recoveries-head").flex_none().gap(6).px(8).py(3).items_center().text_size(11.5)
+        .child(div().flex_1().child(`Workers ended, waiting for your choice: ${recovering.length}`)))
+      .child(v_flex().id("recoveries-body").flex_none().max_h(240).overflow_y_scroll().gap(3).children(recovering.map(recoveryRow)));
+
     // What workers asked the user (decisions 301 and 302), over the notices. The answer is given in the terminal named;
     // the message is plain text. An older aq sends no `questions`.
     const questionStates = { pending: ["Pending", t.ansi3], addressing: ["Addressing", t.ansi4], resolved: ["Resolved", t.dim] };
@@ -2557,7 +2589,8 @@ export default class Queue extends View {
         .children(under(null))
         .when(Boolean(headP), (el) => el.child(goalBlock(this.here, headP.goal, goal)))
         .children(under("goal")))
-      // 6: the workers' questions, then the notices.
+      // 6: the interrupted assignments, the workers' questions, then the notices.
+      .when(recovering.length > 0, (el) => el.child(recoveriesBox()))
       .when(asked.length > 0 || resolved > 0, (el) => el.child(questionsBox()))
       .when(notices.length > 0, (el) => el.child(noticesBox()))
       .child(h_flex().flex_wrap().min_h(30).gap(2).px(8).pt(5).items_center().text_size(11.5)
