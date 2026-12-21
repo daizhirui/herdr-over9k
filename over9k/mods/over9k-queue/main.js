@@ -1720,7 +1720,8 @@ export default class Queue extends View {
       .when(Boolean(set.slot), (el) => el.child(div().whitespace_normal().child(`slot ${set.slot}`)))
       .when(Boolean(set.branch), (el) => el.child(div().whitespace_normal().child(`branch ${set.branch}`)))
       .children(rolePills(owner, unstagedWorkers(set)))
-      .when(Boolean(set.waits), (el) => el.child(div().text_color(t.ansi3).whitespace_normal().child(`waits for: ${set.waits}`)));
+      .when(Boolean(set.waits), (el) => el.child(div().text_color(t.ansi3).whitespace_normal().child(`waits for: ${set.waits}`)))
+      .children(recoveriesAt(folderOf(owner), set.id));
     const setColor = (s) => ({ "merge conflict": [t.ansi1], "merge test failed": [t.ansi1], "review failed": [t.ansi1], waiting: [t.ansi3], proposed: [t.ansi3], "proposed-drop": [t.ansi3], passed: [t.muted], approved: [t.ansi4, "border"], verified: [t.ansi2, "border"] }[s] ?? [t.ansi4]);
     // A step of a set's strip: filled while running, passed or failed; grey when not reached.
     const step = (owner, set, s) => {
@@ -1750,7 +1751,8 @@ export default class Queue extends View {
       .children(set.stages.filter((s) => s.progress).map((s) => testProgress(s.progress)))
       .children(detailsOf(owner, set.stages.map((s) => STAGE_WORKERS[s.name] && setWorker(set, STAGE_WORKERS[s.name]))))
       .children(rolePills(owner, unstagedWorkers(set)))
-      .when(Boolean(set.waits), (el) => el.child(div().text_size(10.5).text_color(t.ansi3).whitespace_normal().child(`waits for: ${set.waits}`)));
+      .when(Boolean(set.waits), (el) => el.child(div().text_size(10.5).text_color(t.ansi3).whitespace_normal().child(`waits for: ${set.waits}`)))
+      .children(recoveriesAt(folderOf(owner), set.id));
 
     // A row's marks: held, with why in the tooltip, and archived.
     const marksOf = (task, key) => [
@@ -1833,6 +1835,7 @@ export default class Queue extends View {
             .children(facts.map(([label, value]) => h_flex().gap(6).items_start()
               .child(div().flex_none().w(68).text_color(t.dim).child(label))
               .child(div().flex_1().min_w(0).whitespace_normal().text_color(label === "Held" ? t.ansi3 : t.muted).child(value))))))
+          .children(recoveriesAt(r.folder, task.id))
           .when(Boolean(set) && !r.inSet, (el) => el.child(set.stages ? stagedSet(set, key, setOwner, []) : v_flex().gap(1)
             .child(div().text_size(11).text_color(t.muted).child(["Task set", set.id, "·", set.state, set.machine ? `· ${set.machine}` : ""].join(" ").trim()))
             .child(setBody(set, setOwner))))
@@ -1887,6 +1890,7 @@ export default class Queue extends View {
           .when(!r.staged && Boolean(machine), (el) => el.child(badge(machine)))
           .child(badge(statusLabel(task.status, task.ready) ?? "?", ...statusColor(task.status)))
           .children(marksOf(task, key))
+          .when((this.projects[folder]?.data?.recoveries ?? []).some((x) => x.ident === task.id || (!r.inSet && x.ident === task.set_id)), (el) => el.child(badge("worker ended", t.ansi3)))
           .when(conflict, (el) => el.child(badge(mergeFailureText(task), t.ansi1)))
           .when(!r.staged && Boolean(task.merge_test), (el) => el.child(badge(`test: ${task.merge_test}`, testColor(testState(task.merge_test)))))
           .when(Boolean(repo), (el) => el.child(div().flex_none().max_w(80).truncate().text_size(10.5).text_color(t.dim).child(repo)))
@@ -2356,7 +2360,13 @@ export default class Queue extends View {
         .when(Boolean(r.error), (el) => el.child(div().text_color(t.ansi3).whitespace_normal().child(`last try failed: ${r.error}`)))
         .when(Boolean(this.errors[key]), (el) => el.child(div().text_color(t.ansi1).whitespace_normal().child(this.errors[key])));
     };
-    const recovering = shownFolders.flatMap((f) => (this.projects[f]?.data?.recoveries ?? []).map((r) => [f, r]));
+    // The choices stand next to what was interrupted: under the stages of its task set and in the open row of its task.
+    // The box at the top lists only the interruptions of what the status does not list.
+    const recoveriesAt = (folder, ident) => (this.projects[folder]?.data?.recoveries ?? []).filter((r) => r.ident === ident)
+      .map((r) => recoveryRow([folder, r]));
+    const folderOf = (owner) => owner.slice(0, owner.lastIndexOf("|"));
+    const placed = (f, ident) => (listData(f)?.tasks ?? []).some((x) => x.id === ident) || (this.projects[f]?.data?.sets ?? []).some((x) => x.id === ident);
+    const recovering = shownFolders.flatMap((f) => (this.projects[f]?.data?.recoveries ?? []).filter((r) => !placed(f, r.ident)).map((r) => [f, r]));
     const recoveriesBox = () => v_flex().id("recoveries").flex_none().mx(8).mt(8).p(2).gap(3).rounded(8).border_1().border_color(t.ansi3)
       .child(h_flex().id("recoveries-head").flex_none().gap(6).px(8).py(3).items_center().text_size(11.5)
         .child(div().flex_1().child(`Workers ended, waiting for your choice: ${recovering.length}`)))
