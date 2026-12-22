@@ -185,7 +185,7 @@ const ROLE_RANGES = [["all", "All time", null], ["24h", "Last 24 hours", "24h"],
 // The theme colour of each role's line in the cost curve; another role takes one of EXTRA_COLORS by its name.
 const ROLE_COLORS = {
   design: "ansi5", "task-set-reviewer": "ansi6", impl: "ansi4", exp: "ansi3", review: "ansi2",
-  "review-verifier": "ansi13", "impl-verifier": "ansi12", analysis: "ansi1",
+  "review-verifier": "ansi13", "impl-verifier": "ansi12", "exp-verifier": "ansi7", analysis: "ansi1",
 };
 const EXTRA_COLORS = ["ansi9", "ansi10", "ansi11", "ansi14"];
 const CHART_H = 84; // the height of the cost curve
@@ -331,6 +331,11 @@ const STAGE_WORKERS = { "card review": "task_set_reviewer", impl: "worker", runs
   "code review": "reviewer", "review verify": "review_verifier", "impl verify": "impl_verifier", check: "impl_verifier" };
 const LAUNCH_ROLES = { task_set_reviewer: "task-set-reviewer", reviewer: "review", review_verifier: "review-verifier",
   impl_verifier: "impl-verifier" };
+// The verifier of an exp set is an `exp-verifier` (decision 519). It has the place of an impl-verifier, and a round from
+// before that role was one: so the name is the role it was launched in, never one worked out from the set.
+const VERIFIERS = ["impl-verifier", "exp-verifier"];
+const slotRole = (role) => (VERIFIERS.includes(role) ? LAUNCH_ROLES.impl_verifier : role);
+const roleLabel = (field, role) => (field === "impl_verifier" && VERIFIERS.includes(role) ? role : SESSION_NAMES[field]);
 const launchOrder = (a, b) => (Date.parse(a.time) || 0) - (Date.parse(b.time) || 0) || (a.round || 0) - (b.round || 0);
 // A session's agent, model and effort are those of the newest launch at its terminal, whoever launched it. The set's own
 // newest launch there started the session only when the three agree: else the terminal was taken again since, and that
@@ -361,11 +366,12 @@ function workerOf(field, session, launches, data, launch = null) {
   if (!session && !earlier.length && !launch) return null;
   const identity = agent ? `agent:${agent.id}` : session
     ? [session.terminal, current?.time, session.coding_agent, session.model, session.effort].join("|") : "";
-  return { field, session, current, earlier, identity, agent, launch, previous };
+  const name = roleLabel(field, launch?.role ?? (session ? session.role || current?.role : earlier[earlier.length - 1]?.role));
+  return { field, name, session, current, earlier, identity, agent, launch, previous };
 }
 // The field of the role a launch is for, in a set or a task whose worker is launched as `own`.
 const launchField = (launch, own) => (launch.role === own ? "worker"
-  : Object.keys(LAUNCH_ROLES).find((k) => LAUNCH_ROLES[k] === launch.role) ?? "analyst");
+  : Object.keys(LAUNCH_ROLES).find((k) => LAUNCH_ROLES[k] === slotRole(launch.role)) ?? "analyst");
 // The launches not confirmed yet whose agent works for the set: one of an impl set is for the set, and the worker of
 // another kind may be for its card.
 const setLaunches = (set, data) => (data?.launching ?? []).filter((l) => l.target === set.id
@@ -373,8 +379,8 @@ const setLaunches = (set, data) => (data?.launching ?? []).filter((l) => l.targe
 function setWorker(set, field, data) {
   const role = field === "worker" ? set.kind : LAUNCH_ROLES[field];
   // a review set's worker is launched as `review`: those launches are not a code reviewer's
-  const launches = field !== "worker" && role === set.kind ? [] : (set.launches ?? []).filter((l) => l.role === role);
-  const asked = field !== "worker" && role === set.kind ? null : setLaunches(set, data).filter((l) => l.role === role).pop();
+  const launches = field !== "worker" && role === set.kind ? [] : (set.launches ?? []).filter((l) => slotRole(l.role) === role);
+  const asked = field !== "worker" && role === set.kind ? null : setLaunches(set, data).filter((l) => slotRole(l.role) === role).pop();
   return workerOf(field, set.agents?.find((a) => a.agent === field), launches, data, asked);
 }
 // The roles no stage of the strip stands for: every role of a set from an aq without `stages`.
@@ -1970,16 +1976,16 @@ export default class Queue extends View {
     };
     // Show or Park of the agent that runs now, as the daemon offers it: { label, busy, why (not now), send }. null: the
     // role has no running agent, only history, an ended one or one that is launched.
-    const terminalAction = (slot, { field, agent, session, launch }, choice) => {
+    const terminalAction = (slot, { name, agent, session, launch }, choice) => {
       if (!session || launch || agent?.state !== "running") return null;
       const folder = folderOf(folderOf(slot)), data = this.projects[folder]?.data;
       const info = agent.terminal_actions?.find((c) => c.choice === choice), busy = this.busy.has(`${folder}|${agent.id}`);
       const why = busy ? "Running…" : info?.available ? null : info?.reason || data?.agentsError || "aq does not offer it now";
-      return { busy, why, label: `${choice === "show" ? "Show" : "Park"} ${SESSION_NAMES[field]} ${agent.id} (${session.terminal})`,
+      return { busy, why, label: `${choice === "show" ? "Show" : "Park"} ${name} ${agent.id} (${session.terminal})`,
         send: (cx) => this.chooseAgent(folder, choice, agent.id, cx) };
     };
     const workerDetails = (slot, worker) => {
-      const { field, session, current, earlier, agent, launch, previous } = worker;
+      const { name, session, current, earlier, agent, launch, previous } = worker;
       const line = (text) => div().whitespace_normal().child(text);
       const state = workerState(worker), round = launch?.round ?? agent?.round ?? current?.round, tasks = launch?.tasks ?? agent?.tasks;
       const show = terminalAction(slot, worker, "show"), park = terminalAction(slot, worker, "park");
@@ -1997,7 +2003,7 @@ export default class Queue extends View {
         : launch ? ["Terminal: none confirmed yet", `Round: ${round}`, ...facts] : ["No worker now"]).map(line);
       return v_flex().id(`worker-${slot}`).pl(8).gap(1).border_l(2).border_color(t.border).text_size(10.5)
         .line_height("15px").text_color(t.muted)
-        .child(div().font_semibold().child(SESSION_NAMES[field]))
+        .child(div().font_semibold().child(name))
         .children(now)
         .when(Boolean(show?.why) && !show.busy, (el) => el.child(line(`Show is not available: ${show?.why}`)))
         .when(Boolean(park) && agent.display !== "background" && (!park?.why || park.busy), (el) => el.child(h_flex().py(2)
@@ -2014,7 +2020,7 @@ export default class Queue extends View {
     });
     // The labels that stand for a stage strip, and the details that are open below them.
     const rolePills = (owner, workers) => (workers.length ? [h_flex().flex_wrap().gap(3).items_center()
-      .children(workers.map((w) => pill(null, SESSION_NAMES[w.field], (el) => el.border_color(t.border).text_color(t.accent),
+      .children(workers.map((w) => pill(null, w.name, (el) => el.border_color(t.border).text_color(t.accent),
         null, `${owner}|${w.field}`, w))), ...detailsOf(owner, workers)] : []);
 
     // Where a task set is: its slot, branch, agents and what it waits for.
@@ -2259,7 +2265,7 @@ export default class Queue extends View {
           .when(!r.inSet && oneCardSet(folder, task)?.state === "launching", (el) => el.child(div().id(`set-launching-${key}`).flex_none()
             .tooltip(`Task set ${task.set_id}`).child(badge("Launching", ...setColor("launching")))))
           .children((this.projects[folder]?.data?.launching ?? []).filter((x) => x.target === task.id || (!r.inSet && x.target === task.set_id))
-            .map((x) => badge(`${SESSION_NAMES[launchField(x, task.role)]} · Launching`, t.ansi4)))
+            .map((x) => badge(`${roleLabel(launchField(x, task.role), x.role)} · Launching`, t.ansi4)))
           .when(conflict, (el) => el.child(badge(mergeFailureText(task), t.ansi1)))
           .when(!r.staged && Boolean(task.merge_test), (el) => el.child(badge(`test: ${task.merge_test}`, testColor(testState(task.merge_test)))))
           .when(Boolean(repo), (el) => el.child(div().flex_none().max_w(80).truncate().text_size(10.5).text_color(t.dim).child(repo)))
