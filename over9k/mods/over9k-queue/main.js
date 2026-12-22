@@ -1525,9 +1525,10 @@ export default class Queue extends View {
     this.runDebt(draft.folder, "score", ["debt", "score", item.category, item.place, ...DEBT_SCORES.map((k) => String(draft[k]))], cx,
       { wanted, done: () => { if (wanted()) this.debtScore = null; } });
   }
-  resumeDebtScan(folder, cx) { this.runDebt(folder, "resume", ["debt", "scan", "--resume"], cx); }
+  // Resume and Cancel name the scan they were clicked for: aq refuses them when another one is active by then.
+  resumeDebtScan(folder, id, cx) { this.runDebt(folder, "resume", ["debt", "scan", "--resume", id], cx); }
   cancelDebtScan(folder, id, cx) {
-    this.confirmDebt(`cancel|${folder}|${id}`, () => this.runDebt(folder, "cancel", ["debt", "scan", "--cancel"], cx), cx);
+    this.confirmDebt(`cancel|${folder}|${id}`, () => this.runDebt(folder, "cancel", ["debt", "scan", "--cancel", id], cx), cx);
   }
   // Shows the debt worker: through aq when it offers that for the agent (decision 410), else its pane here.
   showDebtWorker(folder, terminal, cx) {
@@ -3217,7 +3218,7 @@ export default class Queue extends View {
         .child(h_flex().id(`debt-phases-${f}`).flex_wrap().gap(8).items_center().text_size(10.5).children(DEBT_PHASES.map(phase)))
         .when(Boolean(scan.problem), (el) => el.child(debtText(scan.problem, t.ansi3)))
         .child(h_flex().gap(6).items_center()
-          .when(stopped, (el) => el.child(choice(`debt-resume-${f}`, "Resume", !acting, (cx) => this.resumeDebtScan(f, cx), t.accent)))
+          .when(stopped, (el) => el.child(choice(`debt-resume-${f}`, "Resume", !acting, (cx) => this.resumeDebtScan(f, scan.id, cx), t.accent)))
           .child(choice(`debt-cancel-${f}`, armed ? "Click again to cancel the scan" : "Cancel", !acting, (cx) => this.cancelDebtScan(f, scan.id, cx), armed ? t.ansi3 : undefined)));
     };
     // The scan form. With a plan it says what a start does, and only then offers Start.
