@@ -6,9 +6,9 @@
 // writes a task file. `aq` and `disk_watch` are found on the PATH of the user's shell,
 // here and on other machines (decision 182). What it shows comes from the summary
 // `aq status --json`, the unfinished rows `aq task ls --json` and `aq task-set ls --json`
-// (decision 368) and `disk_watch check --json`
+// (decision 368), the agents `aq agent ls --json` and `disk_watch check --json`
 // (never from text meant for people), read again whenever the notes vault's
-// tasks/, results/ or review/ change (watchFolder), and every 30s.
+// tasks/, results/ or review/ change (watchFolder), and every 30s (5s while a launch or a choice of the user is open).
 // On demand (decision 369), only while it shows: the completed rows (`aq task ls --done --json`,
 // while Done is open), the texts of the waiting messages (`aq messages inbox --json`), the answered
 // questions (`aq status --answered --json`) and the row of a completed task picked in the graph
@@ -38,7 +38,11 @@
 // a label for each agent and what it waits for.
 // Workers (decision 308): no agent's facts show by themselves. A stage with a worker, or a role label
 // where there is no stage for it, is a pill in two parts: its name opens the details below (terminal,
-// round, kept, coding agent, model, effort, launch time, earlier launches), ↗ goes to the terminal of the session now. Ready: drafts design marked `ready` that are in no set;
+// state, round, kept, coding agent, model, effort, launch time, earlier launches), ↗ shows the agent that runs now
+// (`aq agent show`, decision 410). The open details also have Park for one with a tab. What can be done comes from the
+// daemon (`aq agent ls --json`); where Show cannot work the ↗ is dim and says why. A launch whose answer is not
+// confirmed (`launching` of the status) shows as Launching at its stage, before there is a terminal, and never
+// changes the state of the stage or of the set. Ready: drafts design marked `ready` that are in no set;
 // while `auto_ready` is off its head says that they wait for it. An aq without `sets`: no such groups.
 // What else aq knows (queue_panel.zh 2.3 item 7), each only when the field is there: a task's
 // `merge_test` on its row, the last test of each integration branch and the slots that are not set up
@@ -78,7 +82,8 @@
 //    shown project's `aq status --json` is not CLI, and the box says which side is out of date; no
 //    `cli`: aq is; the buttons stay usable), a jammed queue (decision 194: `jam` is not null; for how
 //    many minutes, with a line per root: the task, its state, how many tasks it holds up and how to
-//    release it), slots that are not set up, design notes that are not watched (decision 289:
+//    release it), slots that are not set up, machines without
+//    `terminal_muxer` (decision 409: `project.config_warnings`), design notes that are not watched (decision 289:
 //    `project.design_notes_warning` is not null), the active design maintenance run (`design_maintenance`:
 //    whether it works, waits for your answer, is stuck or recovers, its scope, next step, terminals and
 //    open questions) and the last merge test of each integration branch.
@@ -96,7 +101,7 @@
 // Mark ready (decision 439): an opened draft that is not ready and in no task set has it. It runs `aq task ready <id>`,
 // design's command, so it needs no admin grant. aq's warnings show in the opened row.
 // User-only buttons (approve, reject, merge, drop, revert, the auto_ready / auto_impl / auto_decide / auto_merge /
-// merge_test / max-hours / auto_messages switches, Send, Dismiss, Start, and the goal's: saving Set or Edit, Resume and
+// merge_test / max-hours / auto_messages switches, Send, Dismiss, Start, Show, Park, Resume, Replace, and the goal's: saving Set or Edit, Resume and
 // Cancel goal) need an admin grant (decisions 66–72): with none that is still
 // valid, the panel first asks for the aq password in a box in the header (shown
 // as dots; closed after 60s with no input, and the command is not run). The password
@@ -160,7 +165,7 @@ const MERGED = ".aq/merged.json"; // the merged config, written by aq once the q
 const viaShell = (name) => `exec "\${SHELL:-/bin/sh}" -c '${name} "$@"' ${name} "$@"`;
 const AQ = viaShell("aq");
 const DISK_WATCH = viaShell("disk_watch");
-const CLI = 4; // the version of aq's commands this panel is written for (`cli` of `aq status --json`, decision 196)
+const CLI = 5; // the version of aq's commands this panel is written for (`cli` of `aq status --json`, decision 196)
 const DESIGN_TERMINAL = "design-terminal";
 const USAGE_TIMEOUT = 300000; // `--usage` runs du over the agent folders
 const PASSWORD_TIMEOUT = 60000; // the password box closes after this long with no input (decision 70)
@@ -312,37 +317,72 @@ const launchOrder = (a, b) => (Date.parse(a.time) || 0) - (Date.parse(b.time) ||
 // launch is history. A session without the fields (an older `aq`) agrees with any.
 const startedSession = (launch, session) =>
   ["coding_agent", "model", "effort"].every((k) => session[k] === undefined || (launch[k] || "") === (session[k] || ""));
+// The agent of a session as the daemon describes it: its record in `aq agent ls`, which says what can be done about it,
+// else the few facts in the session. null: aq has no record of it.
+function agentAt(session, data) {
+  const { agent_id: id, terminal, state, display, uncertain } = session;
+  const found = (data?.agents ?? []).find((a) => (id === undefined ? a.terminal === terminal : a.id === id));
+  return found ?? (id ? { id, state, display, uncertain } : null);
+}
 // What is known of a role: its session now, the launch that started that session and the other launches. null: the role
-// has had no worker. `identity` changes when another session takes the role.
-function workerOf(field, session, launches) {
+// has had no worker. `agent` is the daemon's record and `launch` a launch whose answer is not confirmed. When that launch
+// is for another agent, the role is that agent's and the session is only the last one confirmed (`previous`).
+// `identity` changes when another agent takes the role: it is the agent's id, else the facts of the session.
+function workerOf(field, session, launches, data, launch = null) {
+  let agent = session ? agentAt(session, data) : null, previous = null;
+  if (launch && launch.agent_id !== agent?.id) {
+    [previous, session] = [session, null];
+    agent = data?.agents?.find((a) => a.id === launch.agent_id) ?? { id: launch.agent_id, state: "pending" };
+  }
   const sorted = [...launches].sort(launchOrder);
   const last = session && sorted.filter((l) => l.terminal === session.terminal).pop();
   const current = last && startedSession(last, session) ? last : null;
   const earlier = sorted.filter((l) => l !== current);
-  if (!session && !earlier.length) return null;
-  const identity = session
+  if (!session && !earlier.length && !launch) return null;
+  const identity = agent ? `agent:${agent.id}` : session
     ? [session.terminal, current?.time, session.coding_agent, session.model, session.effort].join("|") : "";
-  return { field, session, current, earlier, identity };
+  return { field, session, current, earlier, identity, agent, launch, previous };
 }
-function setWorker(set, field) {
+// The field of the role a launch is for, in a set or a task whose worker is launched as `own`.
+const launchField = (launch, own) => (launch.role === own ? "worker"
+  : Object.keys(LAUNCH_ROLES).find((k) => LAUNCH_ROLES[k] === launch.role) ?? "analyst");
+// The launches not confirmed yet whose agent works for the set: one of an impl set is for the set, and the worker of
+// another kind may be for its card.
+const setLaunches = (set, data) => (data?.launching ?? []).filter((l) => l.target === set.id
+  || (set.kind !== "impl" && !set.done && set.cards?.includes(l.target) && l.role !== "analysis"));
+function setWorker(set, field, data) {
   const role = field === "worker" ? set.kind : LAUNCH_ROLES[field];
   // a review set's worker is launched as `review`: those launches are not a code reviewer's
   const launches = field !== "worker" && role === set.kind ? [] : (set.launches ?? []).filter((l) => l.role === role);
-  return workerOf(field, set.agents?.find((a) => a.agent === field), launches);
+  const asked = field !== "worker" && role === set.kind ? null : setLaunches(set, data).filter((l) => l.role === role).pop();
+  return workerOf(field, set.agents?.find((a) => a.agent === field), launches, data, asked);
 }
 // The roles no stage of the strip stands for: every role of a set from an aq without `stages`.
-function unstagedWorkers(set) {
+function unstagedWorkers(set, data) {
   const staged = new Set((set.stages ?? []).map((s) => STAGE_WORKERS[s.name]));
-  return Object.keys(SESSION_NAMES).filter((field) => !staged.has(field)).map((field) => setWorker(set, field)).filter(Boolean);
+  return Object.keys(SESSION_NAMES).filter((field) => !staged.has(field)).map((field) => setWorker(set, field, data)).filter(Boolean);
 }
 // The roles of a card's own agents that its task set does not already give access to.
-function taskWorkers(task, set) {
+function taskWorkers(task, set, data) {
   const sessions = AGENT_FIELDS.filter((field) => task[field])
     .map((field) => ({ ...task.agents?.find((a) => a.agent === field), agent: field, terminal: task[field] }));
   if (task.set_review_terminal) sessions.unshift({ agent: "task_set_reviewer", terminal: task.set_review_terminal });
   const inSet = (a) => set?.agents?.some((b) => b.agent === a.agent && b.terminal === a.terminal);
-  return sessions.filter((a) => !inSet(a)).map((a) => workerOf(a.agent, a, []));
+  const taken = set ? setLaunches(set, data) : [];
+  const asked = new Map((data?.launching ?? []).filter((l) => l.target === task.id && !taken.includes(l)).map((l) => [launchField(l, task.role), l]));
+  const own = sessions.filter((a) => !inSet(a));
+  return [...new Set([...own.map((a) => a.agent), ...asked.keys()])]
+    .map((field) => workerOf(field, own.find((a) => a.agent === field), [], data, asked.get(field)));
 }
+// The state of a worker in words. A launch that is not confirmed is Launching, whatever was confirmed before it.
+const LAUNCH_REASONS = { first: "first launch", replace: "Replace", switch: "the impl level changed", restart: "a new worker for earlier work", resume: "Resume" };
+const launchLine = (l) => `Launching: ${LAUNCH_REASONS[l.reason] ?? l.reason}, since ${fmtTime(l.since)}, not confirmed yet`;
+const workerState = ({ agent }) => (agent?.state === "running" && agent.display
+  ? `running, ${agent.display === "tab" ? "in a tab" : "in the background"}` : agent?.state);
+// What a pill adds to its label for an agent that is not simply at work.
+const workerMark = (worker) => (!worker ? "" : worker.launch ? " · Launching" : !worker.session ? ""
+  : worker.agent?.uncertain ? " · not confirmed" : worker.agent?.state === "paused" ? " · paused" : "");
+const setStateText = (state) => (state === "launching" ? "Launching" : state);
 const known = (value) => (value == null || value === "" ? "unknown" : value);
 const keptWords = (kept) => (kept === true ? "yes" : kept === false ? "no" : "unknown");
 const agentLines = (a) => [`Coding agent: ${known(a.coding_agent)}`, `Model: ${known(a.model)}`, `Effort: ${known(a.effort)}`];
@@ -419,7 +459,7 @@ function nextSetLine(project, readAt, now = Date.now()) {
 }
 // How urgent a notice is, the smallest first: another version than aq, a jammed queue, a failed
 // merge test, slots that are not set up, then the other merge tests (running, waiting, passed).
-const NOTICE_RANK = { cli: 0, jam: 1, "test-failed": 2, setup: 3, design: 4, "test-running": 5, "test-waiting": 6, "test-passed": 7 };
+const NOTICE_RANK = { cli: 0, jam: 1, "test-failed": 2, config: 3, setup: 3, design: 4, "test-running": 5, "test-waiting": 6, "test-passed": 7 };
 // A merge test's state: a task's `merge_test` ("waiting", "testing", "passed" or "<branch> fails its
 // tests") or the `state` of a branch's ("waiting", "running", "passed", "failed").
 const testState = (s) => (s === "testing" || s === "running" ? "running" : s === "passed" ? "passed"
@@ -768,7 +808,8 @@ export default class Queue extends View {
     cx.timer.every(5000, () => this.sweepRemoteDirs());
     cx.timer.every(60000, (cx) => cx.spawn(async (cx) => this.loadDisk(cx, false)));
     cx.spawn(async (cx) => { await this.loadMachines(); await this.loadDisk(cx, false); });
-    // Refresh whenever a task, result or review file changes (and every 30s).
+    // Refresh whenever a task, result or review file changes (and every 30s; every 5s while a launch or a choice of the
+    // user is open, which another client may settle with no file changed).
     cx.spawn(async (cx) => {
       for (;;) {
         const kicked = new Promise((ok) => { this.kick = ok; });
@@ -777,7 +818,7 @@ export default class Queue extends View {
         const dirs = this.notesDirs();
         const watches = dirs.flatMap((n) => ["tasks", "results", "review"].map((d) => watchFolder(`${n}/${d}`)));
         // A folder that isn't there yet can't be watched: the others (and the 30s) still are.
-        await Promise.race([...watches.map((w) => w.catch(() => new Promise(() => {}))), kicked, cx.sleep(30000)]);
+        await Promise.race([...watches.map((w) => w.catch(() => new Promise(() => {}))), kicked, cx.sleep(this.waitsForAgent() ? 5000 : 30000)]);
         for (const w of watches) w.cancel();
       }
     });
@@ -952,6 +993,10 @@ export default class Queue extends View {
     return [...new Set(Object.values(this.projects).map((p) => p.data?.project?.notes).filter(Boolean))];
   }
 
+  waitsForAgent() {
+    return this.shownFolders().some((f) => this.projects[f]?.data?.launching?.length || this.projects[f]?.data?.recoveries?.length);
+  }
+
   async load(cx) {
     const seq = ++this.loadSeq, version = this.hereVersion;
     const next = {};
@@ -972,8 +1017,11 @@ export default class Queue extends View {
       let { data, failed } = await read(["status", "--json"]);
       // The summary has no rows (decision 368). An aq from before it lists them in its status and has no `ls`.
       if (data && !data.tasks) {
-        const [tasks, sets] = await Promise.all([read(["task", "ls", "--json"]), read(["task-set", "ls", "--json"])]);
-        if (tasks.data && sets.data) data = { ...data, tasks: tasks.data.tasks, sets: sets.data.sets };
+        const [tasks, sets, agents] = await Promise.all([read(["task", "ls", "--json"]), read(["task-set", "ls", "--json"]),
+          read(["agent", "ls", "--json"])]);
+        // Without the agents the rest still shows: only what can be done about them is missing.
+        if (tasks.data && sets.data) data = { ...data, tasks: tasks.data.tasks, sets: sets.data.sets, agents: agents.data?.agents ?? [],
+          agentsError: agents.data ? null : errText(agents.failed, "aq agent ls failed") };
         else { failed = tasks.data ? sets.failed : tasks.failed; data = null; }
       }
       const paths = data && routes.has(folder) ? this.localizeNotes(data, configs[i]) : null;
@@ -1118,8 +1166,8 @@ export default class Queue extends View {
       if (!data) continue;
       const now = new Map();
       const add = (owner, workers) => workers.filter(Boolean).forEach((w) => now.set(`${folder}|${owner}|${w.field}`, w.identity));
-      for (const set of data.sets ?? []) add(set.id, Object.keys(SESSION_NAMES).map((field) => setWorker(set, field)));
-      for (const task of this.rowsOf(folder)) add(task.id, taskWorkers(task, setOf(data, task)));
+      for (const set of data.sets ?? []) add(set.id, Object.keys(SESSION_NAMES).map((field) => setWorker(set, field, data)));
+      for (const task of this.rowsOf(folder)) add(task.id, taskWorkers(task, setOf(data, task), data));
       for (const [slot, identity] of this.openWorkers) {
         if (slot.startsWith(`${folder}|`) && now.get(slot) !== identity) this.openWorkers.delete(slot);
       }
@@ -1414,6 +1462,64 @@ export default class Queue extends View {
     cx.notify();
   }
 
+  // The four things the user does about an agent (decision 410): `aq agent show|park <agent id>` and
+  // `aq agent resume|replace <recovery id>`. A click is for the queue and the id it was made on. After the password the
+  // panel reads the queue again, and the choice is sent only when aq still offers it: else the header says why nothing
+  // was sent. Its button stays off until the queue was read after the answer, so nothing is sent twice, and what shows is
+  // what aq says then.
+  chooseAgent(folder, choice, id, cx) {
+    const key = `${folder}|${id}`, queue = this.queueId(folder), asked = !this.grantOf(folder);
+    if (this.busy.has(key)) return;
+    if (this.headerAt === null) this.headerMsg = null;
+    this.guard(folder, (cx) => {
+      if (this.busy.has(key)) return;
+      this.busy.add(key);
+      delete this.errors[key];
+      cx.notify();
+      cx.spawn(async (cx) => {
+        try {
+          if (asked) await this.load(cx);
+          const why = this.queueId(folder) !== queue ? "this project has another queue now" : this.whyNoChoice(folder, choice, id);
+          if (why) {
+            this.headerMsg = `Nothing was sent (${choice} ${id}): ${why}`;
+            this.headerAt = null;
+            return;
+          }
+          const grant = this.grantOf(folder);
+          if (!grant) throw new Error("the admin grant has expired: try again");
+          const r = await aqUser(folder, grant.file, ["agent", choice, id], { timeout: 120000 });
+          if (r?.code !== 0) this.errors[key] = errText(r, `aq agent ${choice} failed`);
+          await this.load(cx);
+        } catch (e) {
+          this.errors[key] = String(e?.message ?? e);
+        } finally {
+          this.busy.delete(key);
+          cx.notify();
+        }
+      });
+    }, cx);
+  }
+  // Which queue a folder has: the computer of its daemon and the queue's own key.
+  queueId(folder) {
+    return `${machineOf(folder)}|${this.projects[folder]?.data?.project?.key ?? ""}`;
+  }
+  // Why the panel does not send the choice now, by the last read; null when aq offers it.
+  whyNoChoice(folder, choice, id) {
+    const data = this.projects[folder]?.data;
+    if (!data) return "the queue could not be read";
+    if (choice === "show" || choice === "park") {
+      const agent = data.agents?.find((a) => a.id === id);
+      if (!agent) return data.agentsError || "it is not a current agent any more";
+      const info = agent.terminal_actions?.find((c) => c.choice === choice);
+      return info?.available ? null : info?.reason ?? "aq does not offer it";
+    }
+    const recovery = data.recoveries?.find((r) => r.id === id);
+    if (!recovery) return "it waits for no choice any more";
+    if (recovery.state !== "pending") return "a choice is being carried out already";
+    const info = recovery.choices.find((c) => c.choice === (choice === "replace" ? "new" : choice));
+    return info?.available === false ? info.reason : null;
+  }
+
   // Mark ready (decision 439): `aq task ready <id>` in the queue of the row. It is design's command, not a user-only
   // one: no admin grant. aq checks the card and may put it into a task set at once. Its error, or its warnings, show
   // under the row, and the panel reads aq again either way. A click while it runs sends nothing.
@@ -1602,7 +1708,7 @@ export default class Queue extends View {
     cx.notify();
   }
 
-  // The agent's terminal, or the failed worker's FAIL-<id> tab.
+  // The terminal of a worker that asks the user, or the failed worker's FAIL-<id> tab.
   // pane.focus alone stays in the shown space and tab: go to the pane's space
   // and tab first (as over9k's goTo); a terminal with no pane here: agent.focus.
   goTerminal(terminal) {
@@ -1676,7 +1782,7 @@ export default class Queue extends View {
     // no style is plain coloured text.
     const statusColor = (s) => ({ draft: [t.muted], dropped: [t.muted], proposed: [t.ansi3], "proposed-drop": [t.ansi3], blocked: [t.ansi3], approved: [t.ansi4, "border"], running: [t.ansi4, "fill"], submitted: [t.ansi4, "fill"], reviewed: [t.ansi4, "fill"], rework: [t.ansi1, "border"], failed: [t.ansi1, "fill"], rejected: [t.ansi1, "fill"], verified: [t.ansi2, "border"], merged: [t.ansi2, "fill"], reverted: [t.ansi5],
       // the states of a task set that are no status of a task (the graph's set rows)
-      open: [t.ansi4, "border"], started: [t.ansi4, "fill"], ended: [t.ansi2, "border"] }[s] ?? [t.muted]);
+      open: [t.ansi4, "border"], started: [t.ansi4, "fill"], ended: [t.ansi2, "border"], launching: [t.ansi4, "border"] }[s] ?? [t.muted]);
 
     const badge = (text, color, style) => {
       const c = color ?? t.muted;
@@ -1700,41 +1806,73 @@ export default class Queue extends View {
     const toggle = (id, key, on, fn, armed) => button(id, `${key}: ${on ? "on" : "off"}`, fn, armed ? t.ansi3 : on ? t.ansi2 : t.muted);
     const dot = () => div().flex_none().size(6).rounded(3).bg(t.ansi2); // at work now
     const testColor = (state) => ({ running: t.ansi4, passed: t.ansi2, failed: t.ansi1 }[state] ?? t.muted);
-    // A pill: a stage of a set, or the label of a role. With a worker its name opens and closes the details and ↗ goes
-    // to the terminal of the session now; the two are apart, so neither does the other's work.
+    // An owner is `folder|task or set`.
+    const folderOf = (owner) => owner.slice(0, owner.lastIndexOf("|")), dataOf = (owner) => this.projects[folderOf(owner)]?.data;
+    // A pill: a stage of a set, or the label of a role. With a worker its name opens and closes the details and ↗ shows
+    // the agent that runs now; the two are apart, so neither does the other's work. A dim ↗ says why it cannot.
     const pill = (id, text, look, tip, slot, worker) => {
       const open = Boolean(worker) && this.isOpenWorker(slot, worker);
-      const name = div().id(worker ? `toggle-${slot}` : id).px(5).py(1).child(text).when(Boolean(tip), (el) => el.tooltip(tip));
+      const name = div().id(worker ? `toggle-${slot}` : id).px(5).py(1).child(`${text}${workerMark(worker)}`).when(Boolean(tip), (el) => el.tooltip(tip));
       const whole = look(h_flex().flex_none().items_center().rounded(4).border_1().text_size(10));
       if (!worker) return whole.child(name);
-      const terminal = worker.session?.terminal;
+      const show = terminalAction(slot, worker, "show");
+      const go = () => {
+        const el = div().id(`go-${slot}`).px(4).py(1).border_l(1).border_color(t.border).tooltip(show.why ?? show.label).child(show.busy ? "…" : "↗");
+        return show.why ? el.opacity(0.4) : el.cursor_pointer().hover((s) => s.opacity(0.75))
+          .on_click((_e, cx) => { cx.stop_propagation(); show.send(cx); });
+      };
       return whole
         .child(name.cursor_pointer().when(open, (el) => el.font_semibold()).hover((s) => s.opacity(0.75)).on_click((_e, cx) => {
           cx.stop_propagation();
           if (open) this.openWorkers.delete(slot); else this.openWorkers.set(slot, worker.identity);
           cx.notify();
         }))
-        .when(Boolean(terminal), (el) => el.child(div().id(`go-${slot}`).px(4).py(1).border_l(1).border_color(t.border)
-          .cursor_pointer().tooltip(`Go to ${terminal}`).hover((s) => s.opacity(0.75))
-          .on_click((_e, cx) => { cx.stop_propagation(); this.goTerminal(terminal); }).child("↗")));
+        .when(Boolean(show), (el) => el.child(go()));
+    };
+    // Show or Park of the agent that runs now, as the daemon offers it: { label, busy, why (not now), send }. null: the
+    // role has no running agent, only history, an ended one or one that is launched.
+    const terminalAction = (slot, { field, agent, session, launch }, choice) => {
+      if (!session || launch || agent?.state !== "running") return null;
+      const folder = folderOf(folderOf(slot)), data = this.projects[folder]?.data;
+      const info = agent.terminal_actions?.find((c) => c.choice === choice), busy = this.busy.has(`${folder}|${agent.id}`);
+      const why = busy ? "Running…" : info?.available ? null : info?.reason || data?.agentsError || "aq does not offer it now";
+      return { busy, why, label: `${choice === "show" ? "Show" : "Park"} ${SESSION_NAMES[field]} ${agent.id} (${session.terminal})`,
+        send: (cx) => this.chooseAgent(folder, choice, agent.id, cx) };
     };
     const workerDetails = (slot, worker) => {
-      const { field, session, current, earlier } = worker;
+      const { field, session, current, earlier, agent, launch, previous } = worker;
       const line = (text) => div().whitespace_normal().child(text);
-      const now = session
-        ? [`Terminal: ${session.terminal}`, ...(current ? [`Round: ${current.round}`] : []), `Kept: ${keptWords(session.kept)}`,
-          ...agentLines(session), ...(current ? [`Launched: ${fmtTime(current.time)}`] : [])].map(line)
-        : [line("No worker now")];
+      const state = workerState(worker), round = launch?.round ?? agent?.round ?? current?.round, tasks = launch?.tasks ?? agent?.tasks;
+      const show = terminalAction(slot, worker, "show"), park = terminalAction(slot, worker, "park");
+      const facts = [
+        ...(launch ? [launchLine(launch)] : []),
+        ...(session && state ? [launch ? `Last confirmed: ${state}` : `State: ${state}`] : []),
+        ...(agent?.uncertain ? [`Not confirmed: ${agent.uncertain}`] : []),
+        ...(agent?.closing ? [`Ending: ${agent.closing}${agent.close_error ? ` (not closed: ${agent.close_error})` : ""}`] : []),
+        ...(previous ? [`Last confirmed worker: terminal ${previous.terminal}${previous.state ? `, ${previous.state}` : ""}`] : []),
+        ...(tasks?.length ? [`Work: ${tasks.join(", ")}`] : []),
+      ];
+      const now = (session
+        ? [`Terminal: ${session.terminal}`, ...(round != null ? [`Round: ${round}`] : []), `Kept: ${keptWords(session.kept)}`,
+          ...agentLines(session), ...(current ? [`Launched: ${fmtTime(current.time)}`] : []), ...facts]
+        : launch ? ["Terminal: none confirmed yet", `Round: ${round}`, ...facts] : ["No worker now"]).map(line);
       return v_flex().id(`worker-${slot}`).pl(8).gap(1).border_l(2).border_color(t.border).text_size(10.5)
         .line_height("15px").text_color(t.muted)
         .child(div().font_semibold().child(SESSION_NAMES[field]))
         .children(now)
+        .when(Boolean(show?.why) && !show.busy, (el) => el.child(line(`Show is not available: ${show?.why}`)))
+        .when(Boolean(park) && agent.display !== "background" && (!park?.why || park.busy), (el) => el.child(h_flex().py(2)
+          .child(park.busy ? div().child("Running…") : button(`park-${slot}`, "Park", (cx) => park.send(cx)))))
         .children(earlier.map((l, i) => v_flex().id(`launch-${slot}-${i}`).pt(2)
           .child(div().text_color(t.dim).child(`Earlier launch · round ${l.round}`))
           .children([`Terminal: ${l.terminal}`, ...agentLines(l), `Launched: ${fmtTime(l.time)}`].map(line))));
     };
-    const detailsOf = (owner, workers) => workers.filter((w) => w && this.isOpenWorker(`${owner}|${w.field}`, w))
-      .map((w) => workerDetails(`${owner}|${w.field}`, w));
+    // The open details, and what a failed Show or Park of a current agent said, whether its details are open or not.
+    const detailsOf = (owner, workers) => workers.filter(Boolean).flatMap((w) => {
+      const slot = `${owner}|${w.field}`, failed = w.session && !w.launch && w.agent && this.errors[`${folderOf(owner)}|${w.agent.id}`];
+      return [...(this.isOpenWorker(slot, w) ? [workerDetails(slot, w)] : []),
+        ...(failed ? [div().id(`agent-error-${slot}`).text_size(10.5).text_color(t.ansi1).whitespace_normal().child(failed)] : [])];
+    });
     // The labels that stand for a stage strip, and the details that are open below them.
     const rolePills = (owner, workers) => (workers.length ? [h_flex().flex_wrap().gap(3).items_center()
       .children(workers.map((w) => pill(null, SESSION_NAMES[w.field], (el) => el.border_color(t.border).text_color(t.accent),
@@ -1744,11 +1882,11 @@ export default class Queue extends View {
     const setBody = (set, owner) => v_flex().gap(1).text_size(10.5).line_height("15px").text_color(t.dim)
       .when(Boolean(set.slot), (el) => el.child(div().whitespace_normal().child(`slot ${set.slot}`)))
       .when(Boolean(set.branch), (el) => el.child(div().whitespace_normal().child(`branch ${set.branch}`)))
-      .children(rolePills(owner, unstagedWorkers(set)))
+      .children(rolePills(owner, unstagedWorkers(set, dataOf(owner))))
       .when(Boolean(set.waits), (el) => el.child(div().text_color(t.ansi3).whitespace_normal().child(`waits for: ${set.waits}`)))
       .children(levelBody(set, owner))
       .children(recoveriesAt(folderOf(owner), set.id));
-    const setColor = (s) => ({ "merge conflict": [t.ansi1], "merge test failed": [t.ansi1], "review failed": [t.ansi1], waiting: [t.ansi3], proposed: [t.ansi3], "proposed-drop": [t.ansi3], passed: [t.muted], approved: [t.ansi4, "border"], verified: [t.ansi2, "border"] }[s] ?? [t.ansi4]);
+    const setColor = (s) => ({ "merge conflict": [t.ansi1], "merge test failed": [t.ansi1], "review failed": [t.ansi1], waiting: [t.ansi3], proposed: [t.ansi3], "proposed-drop": [t.ansi3], passed: [t.muted], approved: [t.ansi4, "border"], launching: [t.ansi4, "border"], verified: [t.ansi2, "border"] }[s] ?? [t.ansi4]);
     // A step of a set's strip: filled while running, passed or failed; grey when not reached.
     const step = (owner, set, s) => {
       const color = { running: t.ansi4, passed: t.ansi2, failed: t.ansi1 }[s.state];
@@ -1757,7 +1895,7 @@ export default class Queue extends View {
         const grey = el.border_color(t.border).text_color(t.muted);
         return s.state === "skipped" ? grey.opacity(0.5).line_through() : grey;
       };
-      const worker = STAGE_WORKERS[s.name] && setWorker(set, STAGE_WORKERS[s.name]);
+      const worker = STAGE_WORKERS[s.name] && setWorker(set, STAGE_WORKERS[s.name], dataOf(owner));
       return pill(`stage-${owner}-${s.name}`, stageText(s), look, s.reason, worker && `${owner}|${worker.field}`, worker);
     };
     // A set with stages: line 1 (with what `after` adds to it), the strip, the open details and what it waits for.
@@ -1816,14 +1954,14 @@ export default class Queue extends View {
             : name === "slot" ? div().id(`set-slot-${key}`).tooltip(set.slot).child(text) : div().child(text);
           return i ? [div().text_color(t.dim).child("·"), part] : [part];
         }))
-        .child(badge(set.state, ...setColor(set.state)))
+        .child(badge(setStateText(set.state), ...setColor(set.state)))
         .when(Boolean(set.held), (el) => el.child(heldMark(set, key)))
         .children(levelMark(set, owner))
         .children(after))
       .child(h_flex().id(`set-stages-${key}`).flex_wrap().gap(3).items_center().children(set.stages.map((s) => step(owner, set, s))))
       .children(set.stages.filter((s) => s.progress).map((s) => testProgress(s.progress)))
-      .children(detailsOf(owner, set.stages.map((s) => STAGE_WORKERS[s.name] && setWorker(set, STAGE_WORKERS[s.name]))))
-      .children(rolePills(owner, unstagedWorkers(set)))
+      .children(detailsOf(owner, set.stages.map((s) => STAGE_WORKERS[s.name] && setWorker(set, STAGE_WORKERS[s.name], dataOf(owner)))))
+      .children(rolePills(owner, unstagedWorkers(set, dataOf(owner))))
       .when(Boolean(set.waits), (el) => el.child(div().text_size(10.5).text_color(t.ansi3).whitespace_normal().child(`waits for: ${set.waits}`)))
       .children(levelBody(set, owner))
       .children(recoveriesAt(folderOf(owner), set.id));
@@ -1915,7 +2053,7 @@ export default class Queue extends View {
               .child(div().flex_1().min_w(0).whitespace_normal().text_color(label === "Held" ? t.ansi3 : t.muted).child(value))))))
           .children(recoveriesAt(r.folder, task.id))
           .when(Boolean(set) && !r.inSet, (el) => el.child(set.stages ? stagedSet(set, key, setOwner, []) : v_flex().gap(1)
-            .child(div().text_size(11).text_color(t.muted).child(["Task set", set.id, "·", set.state, set.machine ? `· ${set.machine}` : ""].join(" ").trim()))
+            .child(div().text_size(11).text_color(t.muted).child(["Task set", set.id, "·", setStateText(set.state), set.machine ? `· ${set.machine}` : ""].join(" ").trim()))
             .child(setBody(set, setOwner))))
           .when(conflict && conflictFiles.length > 0, (el) => el.child(v_flex().gap(1).text_size(11).text_color(t.ansi1)
             .child(div().child("Conflicting files"))
@@ -1927,7 +2065,7 @@ export default class Queue extends View {
               : div().text_color(t.foreground).child(`${resolver.id}${resolver.status ? ` (${statusLabel(resolver.status, resolver.ready)})` : ""}`))))
           .when(files.length > 0, (el) => el.child(h_flex().flex_wrap().gap(2)
             .children(files.map(([k]) => noteLink(`file-${key}-${k}`, FILE_LABELS[k] ?? k, r.folder, task, k)))))
-          .children(rolePills(`${r.folder}|${task.id}`, taskWorkers(task, set)))
+          .children(rolePills(`${r.folder}|${task.id}`, taskWorkers(task, set, this.projects[r.folder]?.data)))
           .when(Boolean(fail), (el) => el.child(h_flex().flex_wrap().gap(2)
             .child(link(`fail-${key}`, `Go to ${FAIL}${task.id}`, () => this.goTab(fail)))))
           .when(this.revertPlan?.key === key, (el) => el.child(v_flex().gap(1).px(8).py(5).rounded(6).bg(t.ansi1 + "1f").text_size(11.5).line_height("16px").text_color(t.ansi1)
@@ -1977,6 +2115,12 @@ export default class Queue extends View {
           .children(marksOf(task, key))
           .children(!r.inSet && oneCardSet(folder, task) ? levelMark(oneCardSet(folder, task), `${folder}|${task.set_id}`) : [])
           .when((this.projects[folder]?.data?.recoveries ?? []).some((x) => x.ident === task.id || (!r.inSet && x.ident === task.set_id)), (el) => el.child(badge("worker ended", t.ansi3)))
+          // The row of a set of one card has the set's Launching, by the set's own state, and each agent that is launched
+          // by its role: a card reviewer starts before the set does, and a direct run has no agent.
+          .when(!r.inSet && oneCardSet(folder, task)?.state === "launching", (el) => el.child(div().id(`set-launching-${key}`).flex_none()
+            .tooltip(`Task set ${task.set_id}`).child(badge("Launching", ...setColor("launching")))))
+          .children((this.projects[folder]?.data?.launching ?? []).filter((x) => x.target === task.id || (!r.inSet && x.target === task.set_id))
+            .map((x) => badge(`${SESSION_NAMES[launchField(x, task.role)]} · Launching`, t.ansi4)))
           .when(conflict, (el) => el.child(badge(mergeFailureText(task), t.ansi1)))
           .when(!r.staged && Boolean(task.merge_test), (el) => el.child(badge(`test: ${task.merge_test}`, testColor(testState(task.merge_test)))))
           .when(Boolean(repo), (el) => el.child(div().flex_none().max_w(80).truncate().text_size(10.5).text_color(t.dim).child(repo)))
@@ -2028,7 +2172,7 @@ export default class Queue extends View {
       const head = set.stages ? v_flex().id(`set-${key}`).mt(6).px(8).py(3).child(stagedSet(set, key, key, this.mode === "all" ? [project()] : [])) : v_flex().id(`set-${key}`).mt(6).px(8).py(3).gap(2)
         .child(h_flex().gap(7).items_center().text_size(11)
           .child(div().flex_none().font_semibold().text_color(t.foreground).child(set.id))
-          .child(badge(set.state, ...setColor(set.state)))
+          .child(badge(setStateText(set.state), ...setColor(set.state)))
           .when(Boolean(set.held), (el) => el.child(heldMark(set, key)))
           .children(levelMark(set, key))
           .when(Boolean(set.machine), (el) => el.child(badge(set.machine)))
@@ -2370,6 +2514,16 @@ export default class Queue extends View {
             .children((m.slots ?? []).map((s, i) => div().id(`setup-${f}-${m.machine}-${i}`).whitespace_normal().child(`${s.slot}: ${s.why}`)))
             .child(div().text_color(t.muted).whitespace_normal().child(`Run: ${m.command}`)) });
       }
+      // Decision 409: each machine without `terminal_muxer`, which takes no new work, with the key and its values. It is
+      // about the config only: a closed Herdr window or a machine that does not answer is no warning here.
+      const unset = data.project?.config_warnings ?? [];
+      if (unset.length) {
+        const values = (w) => (w.values ?? []).map((v) => `"${v}"`).join(" or ");
+        list.push({ rank: NOTICE_RANK.config, short: `${named(f)}not ready: ${unset.map((w) => w.machine).join(", ")} (set terminal_muxer to ${values(unset[0])})`, color: t.ansi3,
+          body: notice(`config-${f}`).bg(t.ansi3 + "1f")
+            .child(div().font_semibold().text_color(t.ansi3).whitespace_normal().child(`⚠ ${named(f)}Not ready for new work: terminal_muxer is not set`))
+            .children(unset.map((w) => div().id(`config-${f}-${w.machine}`).whitespace_normal().child(`${w.machine}: set ${w.key} to ${values(w)}`))) });
+      }
       // Decision 289: why the design notes of the project are not watched.
       const design = data.project?.design_notes_warning;
       if (design) {
@@ -2421,7 +2575,7 @@ export default class Queue extends View {
         .when(open, (el) => el.child(v_flex().id("notices-body").flex_none().max_h(240).overflow_y_scroll().gap(3).children(notices.map((n) => n.body))));
     };
 
-    // The assignments a worker left unfinished (decisions 351 and 354): each with Resume and New worker next to it.
+    // The assignments a worker left unfinished (decisions 351 and 354): each with Resume and Replace next to it.
     // Both are disabled while a choice runs (`this.busy`, and `state` in the status once the daemon has taken it), so a
     // second click does nothing and neither does one after a refresh; a failure shows its error and they come back. An
     // older aq sends no `recoveries`.
@@ -2431,7 +2585,7 @@ export default class Queue extends View {
         const info = r.choices.find((c) => c.choice === name) ?? {};
         const off = running || info.available === false;
         return button(`recover-${name}-${key}`, off && this.busy.has(key) ? "Running…" : label, (cx) => {
-          if (!this.busy.has(key) && r.state === "pending" && info.available !== false) this.act(f, r.id, ["queue", "recover-worker", r.id, `--${name}`], cx);
+          if (!off) this.chooseAgent(f, name === "new" ? "replace" : "resume", r.id, cx);
         }, off ? t.dim : t.accent);
       };
       const resume = r.choices.find((c) => c.choice === "resume") ?? {};
@@ -2441,8 +2595,9 @@ export default class Queue extends View {
           .child(badge("ended", t.ansi3))
           .child(div().text_color(t.dim).child(`${r.role} · ${r.ident}${r.machine ? ` · ${r.machine}` : ""}`)))
         .child(div().whitespace_normal().child(`terminal ${r.terminal} ended, not handed in: ${r.unfinished.join(", ")}`))
-        .child(h_flex().flex_wrap().gap(6).items_center().child(choice("resume", "Resume")).child(choice("new", "New worker"))
+        .child(h_flex().flex_wrap().gap(6).items_center().child(choice("resume", "Resume")).child(choice("new", "Replace"))
           .when(r.state === "working", (el) => el.child(div().text_color(t.dim).child("carrying out the choice…"))))
+        .child(div().text_color(t.muted).whitespace_normal().child("Resume continues the same session. Replace uses a fresh session for the unfinished work."))
         .when(resume.available === false && r.state === "pending", (el) => el.child(div().text_color(t.muted).whitespace_normal().child(`Resume is not available: ${resume.reason}`)))
         .when(Boolean(r.error), (el) => el.child(div().text_color(t.ansi3).whitespace_normal().child(`last try failed: ${r.error}`)))
         .when(Boolean(this.errors[key]), (el) => el.child(div().text_color(t.ansi1).whitespace_normal().child(this.errors[key])));
@@ -2451,7 +2606,6 @@ export default class Queue extends View {
     // The box at the top lists only the interruptions of what the status does not list.
     const recoveriesAt = (folder, ident) => (this.projects[folder]?.data?.recoveries ?? []).filter((r) => r.ident === ident)
       .map((r) => recoveryRow([folder, r]));
-    const folderOf = (owner) => owner.slice(0, owner.lastIndexOf("|"));
     const placed = (f, ident) => (listData(f)?.tasks ?? []).some((x) => x.id === ident) || (this.projects[f]?.data?.sets ?? []).some((x) => x.id === ident);
     const recovering = shownFolders.flatMap((f) => (this.projects[f]?.data?.recoveries ?? []).filter((r) => !placed(f, r.ident)).map((r) => [f, r]));
     const recoveriesBox = () => v_flex().id("recoveries").flex_none().mx(8).mt(8).p(2).gap(3).rounded(8).border_1().border_color(t.ansi3)
