@@ -343,6 +343,9 @@ function workerOf(field, session, launches, data, launch = null) {
     ? [session.terminal, current?.time, session.coding_agent, session.model, session.effort].join("|") : "";
   return { field, session, current, earlier, identity, agent, launch, previous };
 }
+// The field of the role a launch is for, in a set or a task whose worker is launched as `own`.
+const launchField = (launch, own) => (launch.role === own ? "worker"
+  : Object.keys(LAUNCH_ROLES).find((k) => LAUNCH_ROLES[k] === launch.role) ?? "analyst");
 // The launches not confirmed yet whose agent works for the set: one of an impl set is for the set, and the worker of
 // another kind may be for its card.
 const setLaunches = (set, data) => (data?.launching ?? []).filter((l) => l.target === set.id
@@ -366,8 +369,7 @@ function taskWorkers(task, set, data) {
   if (task.set_review_terminal) sessions.unshift({ agent: "task_set_reviewer", terminal: task.set_review_terminal });
   const inSet = (a) => set?.agents?.some((b) => b.agent === a.agent && b.terminal === a.terminal);
   const taken = set ? setLaunches(set, data) : [];
-  const asked = new Map((data?.launching ?? []).filter((l) => l.target === task.id && !taken.includes(l)).map((l) => [
-    l.role === task.role ? "worker" : Object.keys(LAUNCH_ROLES).find((k) => LAUNCH_ROLES[k] === l.role) ?? "analyst", l]));
+  const asked = new Map((data?.launching ?? []).filter((l) => l.target === task.id && !taken.includes(l)).map((l) => [launchField(l, task.role), l]));
   const own = sessions.filter((a) => !inSet(a));
   return [...new Set([...own.map((a) => a.agent), ...asked.keys()])]
     .map((field) => workerOf(field, own.find((a) => a.agent === field), [], data, asked.get(field)));
@@ -2113,7 +2115,12 @@ export default class Queue extends View {
           .children(marksOf(task, key))
           .children(!r.inSet && oneCardSet(folder, task) ? levelMark(oneCardSet(folder, task), `${folder}|${task.set_id}`) : [])
           .when((this.projects[folder]?.data?.recoveries ?? []).some((x) => x.ident === task.id || (!r.inSet && x.ident === task.set_id)), (el) => el.child(badge("worker ended", t.ansi3)))
-          .when((this.projects[folder]?.data?.launching ?? []).some((x) => x.target === task.id || (!r.inSet && x.target === task.set_id)), (el) => el.child(badge("Launching", t.ansi4)))
+          // The row of a set of one card has the set's Launching, by the set's own state, and each agent that is launched
+          // by its role: a card reviewer starts before the set does, and a direct run has no agent.
+          .when(!r.inSet && oneCardSet(folder, task)?.state === "launching", (el) => el.child(div().id(`set-launching-${key}`).flex_none()
+            .tooltip(`Task set ${task.set_id}`).child(badge("Launching", ...setColor("launching")))))
+          .children((this.projects[folder]?.data?.launching ?? []).filter((x) => x.target === task.id || (!r.inSet && x.target === task.set_id))
+            .map((x) => badge(`${SESSION_NAMES[launchField(x, task.role)]} · Launching`, t.ansi4)))
           .when(conflict, (el) => el.child(badge(mergeFailureText(task), t.ansi1)))
           .when(!r.staged && Boolean(task.merge_test), (el) => el.child(badge(`test: ${task.merge_test}`, testColor(testState(task.merge_test)))))
           .when(Boolean(repo), (el) => el.child(div().flex_none().max_w(80).truncate().text_size(10.5).text_color(t.dim).child(repo)))
