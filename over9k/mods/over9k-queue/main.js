@@ -90,7 +90,8 @@
 //    many minutes, with a line per root: the task, its state, how many tasks it holds up and how to
 //    release it), slots that are not set up, machines without
 //    `terminal_muxer` (decision 409: `project.config_warnings`), design notes that are not watched (decision 289:
-//    `project.design_notes_warning` is not null), the active design maintenance run (`design_maintenance`:
+//    `project.design_notes_warning` is not null), merge tests that run without the unittest wrapper (decision 397:
+//    `project.unittest_wrapper_warning` is not null), the active design maintenance run (`design_maintenance`:
 //    whether it works, waits for your answer, is stuck or recovers, its scope, next step, terminals and
 //    open questions) and the last merge test of each integration branch.
 // 7. The tabs, and in the graph its search.
@@ -2609,6 +2610,12 @@ export default class Queue extends View {
       if (design) {
         list.push({ rank: NOTICE_RANK.design, short: `${named(f)}design notes not watched`, color: t.ansi3,
           body: notice(`design-${f}`).bg(t.ansi3 + "1f").text_color(t.ansi3).whitespace_normal().child(`⚠ ${named(f)}${design.text}`) });
+      }
+      // Decision 397: merge tests that could run in the unittest wrapper and do not. An older aq sends no field.
+      const wrapper = data.project?.unittest_wrapper_warning;
+      if (wrapper) {
+        list.push({ rank: NOTICE_RANK.design, short: `${named(f)}unittest wrapper off`, color: t.ansi3,
+          body: notice(`unittest-${f}`).bg(t.ansi3 + "1f").text_color(t.ansi3).whitespace_normal().child(`⚠ ${named(f)}${wrapper.text}`) });
       }
       // Decisions 243 and 292: the active design maintenance run. An older aq sends no `design_maintenance`.
       const run = data.design_maintenance;
