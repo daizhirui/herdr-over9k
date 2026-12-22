@@ -37,12 +37,21 @@ const fixture = Object.fromEntries(["alpha", "beta"].map((name, index) => [name,
   initialDestination: `t${index + 20}`,
 }]));
 const { alpha, beta } = fixture;
+// A second agent pane in alpha's folder.
+const other = { ...alpha, pane: "pane-other", terminal: "t12" };
+const session = (code, agent, selected = false) => ({ code, agent, registered: "2026-12-14T05:00:00+00:00", selected });
+// Codes as a queue might give them: nothing may rest on a particular one.
+const start = 10 + Math.floor(Math.random() * 80);
+const [first, second] = [`D${start}`, `D${start + 1}`];
+const sole = [session(first, "claude")];
+let grant = { file: "/fixture/grant", expires: Infinity };
 const ok = (stdout = "") => ({ code: 0, stdout });
 const never = new Promise(() => {});
 const readRequests = [];
 const commands = [];
 const unexpectedExec = [];
 let selected = alpha;
+let inPanel = false; // the keyboard is in the panel: no pane is focused
 let changed = Promise.withResolvers();
 
 function signal() {
@@ -72,7 +81,7 @@ const host = {
   "gpui-kit": { View: class {}, div: element, svg: element },
   "gpui-base": {
     v_flex: element, h_flex: element,
-    InputState: { new: () => ({ on() {}, set_masked() {}, set_value() {}, value: () => "" }) },
+    InputState: { new: () => ({ on() {}, set_masked() {}, set_value() {}, focus() {}, value: () => "" }) },
     Input: { new: element }, ScrollHandle: { new: () => ({ scroll_to_item() {} }) }, TextView: {},
     Checkbox: { new: (id) => element().id(id) },
   },
@@ -109,7 +118,7 @@ const host = {
     props() {}, setShared() {}, openOverlay() {}, closeOverlay() {},
     home: () => "/fixture",
     shared: () => undefined,
-    focused: () => ({ ...selected, cwd: selected.folder }),
+    focused: () => (inPanel ? {} : { ...selected, cwd: selected.folder }),
     panes: () => [{ ...selected, cwd: selected.folder }],
     terminals: () => [{ address: selected.terminal, state: "live", cwd: selected.folder }],
     spaces: () => [{ active: true, folder: selected.folder, tabs: [{ active: true, id: selected.tab }] }],
@@ -154,10 +163,10 @@ async function nextRead(project) {
   return read;
 }
 
-function replyStatus(read, destination) {
+function replyStatus(read, destination, candidates = sole) {
   read.reply.resolve(ok(JSON.stringify({
     cli: 3,
-    project: { path: read.folder, design_terminal: destination },
+    project: { path: read.folder, key: read.folder, design_terminal: destination, design_candidates: candidates },
     tasks: [],
     messages: { waiting: [], sent: 0 },
   })));
@@ -174,15 +183,41 @@ async function select(project, destination) {
   await until(() => hasDestination(project, destination));
 }
 
-function clickRegister(project) {
+function press(project) {
   const button = header("set-design-terminal");
   assert.ok(button.items.includes(`set_design_terminal · ${project.terminal}`));
   button.mouseDown({}, cx);
   button.click({}, cx);
+}
+
+function sent(project, code) {
   assert.equal(panel.busy.size, 1);
-  assert.deepEqual(commands.at(-1).cliArgs, ["queue", "design-terminal", project.terminal]);
+  assert.deepEqual(commands.at(-1).cliArgs, ["queue", "design-terminal", project.terminal, "--session", code]);
   assert.equal(commands.at(-1).folder, project.folder);
   return { ...commands.at(-1), completed: tasks.at(-1) };
+}
+
+function clickRegister(project) {
+  press(project);
+  return sent(project, first);
+}
+
+const words = (node) => (typeof node === "string" ? node : [...(node?.items ?? [])].map(words).join(" "));
+const choose = (code) => header(`design-candidate-${code}`).click({}, cx);
+
+// The next status read of the shown project, with these registered sessions.
+async function read(project, destination, candidates) {
+  const loaded = panel.load(cx);
+  replyStatus(await nextRead(project), destination, candidates);
+  await loaded;
+}
+
+// Answers a command with success and the reload that follows it.
+async function finish(command, project) {
+  command.reply.resolve(ok());
+  await command.completed;
+  replyStatus(await nextRead(project), project.terminal);
+  await until(() => readRequests.length === 0 && panel.busy.size === 0);
 }
 
 await test("design registration reloads the originating project across selection changes", async () => {
@@ -190,7 +225,7 @@ await test("design registration reloads the originating project across selection
   let reloads = 0;
   const reload = panel.reload.bind(panel);
   panel.reload = () => { reloads++; reload(); };
-  panel.grants.set("", { file: "/fixture/grant", expires: Infinity });
+  panel.grants.set("", grant);
   replyStatus(await nextRead(alpha), alpha.initialDestination);
   await until(() => hasDestination(alpha, alpha.initialDestination));
 
@@ -239,5 +274,119 @@ await test("design registration reloads the originating project across selection
   assert.equal(header("header-error"), undefined);
   assert.equal(commands.length, 3);
   assert.equal(readRequests.length, 0);
+  assert.deepEqual(unexpectedExec, []);
+});
+
+await test("no session, a sole one and several are told, paired and offered", async () => {
+  await select(alpha, alpha.terminal);
+  const before = commands.length;
+
+  // none: the header says how to register, and nothing is sent
+  await read(alpha, alpha.initialDestination, []);
+  press(alpha);
+  assert.match(words(header("header-error")), /No design session is registered.*\/role design/);
+  assert.equal(commands.length, before);
+  assert.match(words(header("design-pairing")), /not paired/);
+
+  // several: each with its code, agent and time; only the chosen one is sent
+  const several = [session(first, "claude"), session(second, "codex")];
+  await read(alpha, alpha.initialDestination, several);
+  press(alpha);
+  assert.equal(commands.length, before);
+  for (const [code, agent] of [[first, "claude"], [second, "codex"]]) {
+    assert.match(words(header(`design-candidate-${code}`)), new RegExp(`${code} · ${agent} · registered \\d\\d-\\d\\d`));
+  }
+  choose(second);
+  await finish(sent(alpha, second), alpha);
+  assert.equal(header("design-candidates"), undefined);
+
+  // another pane is focused while they are offered: nothing is sent, also after the focus comes back
+  await read(alpha, alpha.initialDestination, several);
+  press(alpha);
+  selected = other;
+  panel.findHere(cx);
+  selected = alpha;
+  choose(first);
+  assert.equal(commands.length, before + 1);
+  assert.match(words(header("header-error")), /target changed/);
+
+  // the project changes while they are offered: the offer goes
+  press(alpha);
+  await select(beta, beta.initialDestination);
+  assert.equal(header("design-candidates"), undefined);
+  await select(alpha, alpha.initialDestination);
+  assert.equal(header("design-candidates"), undefined);
+
+  // the paired selection shows its code and agent
+  await read(alpha, alpha.terminal, [session(first, "claude"), session(second, "codex", true)]);
+  assert.match(words(header("design-pairing")), new RegExp(`paired: ${second} codex`));
+  assert.equal(commands.length, before + 1);
+});
+
+await test("an expired grant applies no stale choice, and a refusal claims no success", async () => {
+  await select(beta, beta.initialDestination);
+  await select(alpha, alpha.initialDestination);
+  const before = commands.length;
+
+  // the grant has expired: the password box comes first, and a pane focused meanwhile drops the choice
+  panel.grants.clear();
+  press(alpha);
+  assert.equal(commands.length, before);
+  const { run } = panel.ask;
+  selected = other;
+  panel.findHere(cx);
+  panel.closePassword();
+  panel.grants.set("", grant);
+  run(cx);
+  assert.equal(commands.length, before);
+  selected = alpha;
+  panel.findHere(cx);
+
+  press(alpha);
+  const refused = sent(alpha, first);
+  refused.reply.resolve({ code: 2, stderr: "aq: aq queue design-terminal needs an admin grant: run `aq admin`" });
+  replyStatus(await nextRead(alpha), alpha.initialDestination);
+  await refused.completed;
+  assert.match(words(header("header-error")), /needs an admin grant/);
+  assert.ok(hasDestination(alpha, alpha.initialDestination));
+  assert.equal(panel.grants.size, 0); // the next click asks for the password again
+  assert.deepEqual(unexpectedExec, []);
+});
+
+await test("a pane focused while the password box is open drops the click, also when its own is focused again", async () => {
+  await select(beta, beta.initialDestination);
+  await select(alpha, alpha.initialDestination);
+  const both = [session(first, "claude"), session(second, "codex")];
+  const focus = (pane, panelHasKeyboard = false) => {
+    selected = pane;
+    inPanel = panelHasKeyboard;
+    panel.findHere(cx);
+  };
+  // the click waits for the password, the focus goes through `visit`, then the password is accepted
+  const clickAndWait = (visit, choice) => {
+    panel.grants.clear();
+    press(alpha);
+    if (choice) choose(choice);
+    const { run } = panel.ask;
+    for (const step of visit) focus(...step);
+    panel.closePassword();
+    panel.grants.set("", grant);
+    run(cx);
+  };
+
+  for (const [candidates, choice] of [[sole, null], [both, second]]) {
+    await read(alpha, alpha.initialDestination, candidates);
+    for (const visit of [[[other], [alpha]], [[other], [alpha, true]]]) {
+      const before = commands.length;
+      clickAndWait(visit, choice);
+      assert.equal(commands.length, before);
+      assert.match(words(header("header-error")), /target changed/);
+      focus(alpha);
+    }
+    // the keyboard alone moves to the panel: the click stands
+    clickAndWait([[alpha, true]], choice);
+    await finish(sent(alpha, choice ?? first), alpha);
+    focus(alpha);
+  }
   assert.deepEqual(unexpectedExec, []);
 });

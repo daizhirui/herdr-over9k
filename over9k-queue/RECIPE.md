@@ -47,12 +47,21 @@ a 10px radius. Colours are theme names.
      line, each with its time, on `raised` (scrolling past 160px); another click
      hides them. A separate count shows messages sent and awaiting receipt. Beside
      the switch, **set_design_terminal** shows the focused pane's terminal address
-     (Chat uses its backing terminal), even with no messages waiting. It runs
-     `aq queue design-terminal <address>` for the current project. The registered
-     address appears separately, with `unset` for an empty destination and
-     `unsupported by aq` when status lacks the field. The button needs a live
-     terminal for the resolved project. Older inbox status without `messages`
-     omits the inbox controls.
+     (Chat uses its backing terminal), even with no messages waiting. It pairs that
+     terminal with a design session of the current project's queue, from
+     `design_candidates` of the status. With one session a click runs
+     `aq queue design-terminal <address> --session <code>` at once. With several it
+     opens a list under the line, the newest first, each with its code, agent and
+     registration time, and **Cancel**. With none it runs nothing and the header says
+     to load the design role (`/role design`) there. Nothing is typed into the pane.
+     An aq whose status has no `design_candidates` gets the address alone. The
+     project, its queue, the pane and the session are checked again when the command
+     is sent, also after the password, and a pane focused meanwhile drops the choice.
+     The registered address appears separately, with `unset` for an empty destination
+     and `unsupported by aq` when status lacks the field. Beside it: "paired: D1
+     claude", or for a terminal without a pair that no session takes messages and how
+     to pair one. The button needs a live terminal for the resolved project. Older
+     inbox status without `messages` omits the inbox controls.
   - **Confirms and errors** stand under the line they belong to: the second-click
     confirms and a switch's error under the switches, the hours box's under its
     line, and Send, Dismiss and design-terminal errors under the messages. The password box is under the
