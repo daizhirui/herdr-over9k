@@ -64,7 +64,9 @@
 // 4. auto_impl's details, always: the max-hours box, so the limit can be set before auto_impl is on;
 //    while it is on also since when and, with a limit, when it ends (`auto_impl_since` plus the limit);
 //    why it stopped itself.
-// 5. The auto_messages switch (`aq queue set auto_messages on|off`) and the inbox of design
+// 5. The auto_messages switch (`aq queue set auto_messages on|off`), beside it the ask_user switch (whether the
+//    design maintenance workers may register questions, decision 362; hidden with an aq that has no such field),
+//    and the inbox of design
 //    (decision 213), one line, always: how many messages wait (`messages.waiting` of
 //    `aq status --json`), the count of each kind (a click on a kind shows its texts under the line),
 //    then Send (`aq messages inbox --send`) and Dismiss (`aq messages inbox --dismiss`), greyed out while none wait.
@@ -101,7 +103,7 @@
 // Mark ready (decision 439): an opened draft that is not ready and in no task set has it. It runs `aq task ready <id>`,
 // design's command, so it needs no admin grant. aq's warnings show in the opened row.
 // User-only buttons (approve, reject, merge, drop, revert, the auto_ready / auto_impl / auto_decide / auto_merge /
-// merge_test / max-hours / auto_messages switches, Send, Dismiss, Start, Show, Park, Resume, Replace, and the goal's: saving Set or Edit, Resume and
+// merge_test / max-hours / auto_messages / ask_user switches, Send, Dismiss, Start, Show, Park, Resume, Replace, and the goal's: saving Set or Edit, Resume and
 // Cancel goal) need an admin grant (decisions 66–72): with none that is still
 // valid, the panel first asks for the aq password in a box in the header (shown
 // as dots; closed after 60s with no input, and the command is not run). The password
@@ -2679,8 +2681,9 @@ export default class Queue extends View {
             .child(button("goal-save", "Save", (cx) => this.saveGoal(cx), t.accent))
             .child(button("goal-form-cancel", "Cancel", (cx) => this.closeGoalForm(cx))))));
     };
-    // Decision 213: the auto_messages switch and the messages for design that wait, a line of the header.
-    const messagesBlock = (folder, msgs, on) => {
+    // Decision 213: the auto_messages switch and the messages for design that wait, a line of the header. `asks`: whether
+    // ask_user is on, undefined with an older aq.
+    const messagesBlock = (folder, msgs, on, asks) => {
       const isOpen = (kind) => this.openKinds.has(`${folder}|${kind}`);
       // with no message there is nothing to send or dismiss: the button is greyed out and does nothing
       const act = (action, label, color) => (msgs.count > 0
@@ -2720,6 +2723,7 @@ export default class Queue extends View {
       return v_flex().px(14).pb(8).gap(6)
         .child(h_flex().id("messages-line").flex_wrap().gap(4).items_center().text_size(11.5)
           .when(Boolean(msgs), (el) => el.child(toggle("auto-messages-toggle", "auto_messages", on, (cx) => this.setOption(folder, messageArgs("auto", on), cx, "messages"))))
+          .when(asks !== undefined, (el) => el.child(toggle("ask-user-toggle", "ask_user", Boolean(asks), (cx) => this.setOption(folder, ["queue", "set", "ask_user", asks ? "off" : "on"], cx, "messages"))))
           .child(setDesign)
           .child(div().text_size(10.5).text_color(t.dim).child(`registered: ${registered}`))
           .when(Boolean(msgs), (el) => el
@@ -2834,8 +2838,8 @@ export default class Queue extends View {
           .child(div().child(impl.ends ? `hours · ends ${impl.ends}` : "hours"))
           .when(impl.stopped != null, (el) => el.child(div().id("auto-impl-stopped").w_full().text_color(t.ansi3).whitespace_normal().child(`⚠ stopped: ${impl.stopped}`)))))
         .children(under("hours"))
-        // 5: the auto_messages switch and the messages for design.
-        .when(Boolean(headP), (el) => el.child(messagesBlock(this.here, msgs, Boolean(headP.auto_messages))))
+        // 5: the auto_messages and ask_user switches and the messages for design.
+        .when(Boolean(headP), (el) => el.child(messagesBlock(this.here, msgs, Boolean(headP.auto_messages), headP.ask_user)))
         .children(under("messages"))
         .children(under(null))
         .when(Boolean(headP), (el) => el.child(goalBlock(this.here, headP.goal, goal)))
