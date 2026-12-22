@@ -69,8 +69,11 @@
 //    and the inbox of design
 //    (decision 213), one line, always: how many messages wait (`messages.waiting` of
 //    `aq status --json`), the count of each kind (a click on a kind shows its texts under the line),
-//    then Send (`aq messages inbox --send`) and Dismiss (`aq messages inbox --dismiss`), greyed out while none wait.
-//    One click each.
+//    then Send all (`aq messages inbox --send`) and Dismiss all (`aq messages inbox --dismiss`), greyed out while none
+//    wait. One click each. The open texts are in a box that scrolls by itself, each with a checkbox, and under it are
+//    Select all shown, Clear, and Send selected and Dismiss selected (the same commands with `--id`, decision 366). The
+//    selection is of this project alone and never grows by itself; a line says when messages left it because they were
+//    sent, dismissed or delivered in another way.
 //    The confirms, the password box and a command's error output stand each under the line it belongs
 //    to. Then the queue's goal: its text, its state (with why it is paused), how often design is
 //    reminded and when it last was, or "not set". Its buttons, as on the web page: Set with none;
@@ -144,7 +147,7 @@
 import { View, div, svg } from "gpui-kit";
 // For the cost curve's PathBuilder: read from the namespace, a host without it still loads the panel.
 import * as kit from "gpui-kit";
-import { v_flex, h_flex, InputState, Input, ScrollHandle } from "gpui-base";
+import { v_flex, h_flex, InputState, Input, ScrollHandle, Checkbox } from "gpui-base";
 import { theme, appHome, readTextFile, writeTextFile, watchFolder, run, notify, hc, layout, checking, props } from "herdr";
 // Folders in one form on Windows (paths.js; over9k's, copied).
 import { exec, home, spaces, panes, terminals, focused, shared, fix } from "./paths.js";
@@ -507,12 +510,11 @@ function goalArgs(text, minutes) {
   return text.startsWith("-") ? ["queue", "goal", "--interval", String(minutes), "--", text]
     : ["queue", "goal", text, "--interval", String(minutes)];
 }
-// The aq command of Send, Dismiss, or the auto_messages switch (`on`: whether it is on now).
-function messageArgs(action, on) {
-  if (action === "send") return ["messages", "inbox", "--send"];
-  if (action === "dismiss") return ["messages", "inbox", "--dismiss"];
-  return ["queue", "set", "auto_messages", on ? "off" : "on"];
-}
+// The aq command of "send" or "dismiss": of the messages `ids`, or of every waiting one with null.
+const messageArgs = (action, ids) => ["messages", "inbox", `--${action}`, ...(ids ?? []).flatMap((id) => ["--id", String(id)])];
+// The selected messages (decision 366): ids of the queue in `folder` alone. `acted`: the ones the user's own command that runs
+// is about. `gone`: how many left the selection without the user.
+const noPick = (folder) => ({ folder, ids: new Set(), acted: new Set(), gone: 0 });
 // The project and task set of a space on another computer (queue_panel.zh 2.2 item 4): `machine` as
 // Herdr names it, `folder` there, from [[project, { data, herdr }]] (`herdr`: the config's machine
 // name -> Herdr's). The slots of the live sets first, then the tasks' workdirs; the slot itself and
@@ -750,6 +752,9 @@ export default class Queue extends View {
     this.doneSeq = 0; // folding, another project or a newer read makes an older one's answer stale
     this.info = {}; // folder -> { id: row } of `aq task info`: the completed task picked in its graph
     this.inbox = {}; // folder -> the waiting messages with their texts, while a kind of them is open
+    this.inboxSeq = 0; // a newer read of them makes an older one's answer stale
+    this.pickedMessages = noPick(null); // the selected ones
+    this.inboxScroll = ScrollHandle.new(); // where their box is scrolled to
     this.answered = {}; // folder -> the answered questions of the last day, while they show
     this.errors = {}; // "folder|id" -> a failed command's error output
     this.warnings = {}; // "folder|id" -> the warnings of a Mark ready that aq accepted (decision 439)
@@ -867,6 +872,8 @@ export default class Queue extends View {
     this.headerMsg = null;
     this.here = here;
     this.hereVersion++;
+    this.pickedMessages = noPick(here);
+    this.inboxScroll.scroll_to_item(0);
     this.dropDone();
     if (here) try { localStorage.setItem("queue.here", here); } catch {}
     this.reload();
@@ -1041,7 +1048,7 @@ export default class Queue extends View {
     if (this.roleOpen) cx.spawn(async (cx) => this.loadRoleUsage(cx));
     if (this.cardsOpen) cx.spawn(async (cx) => this.loadCardStats(cx));
     if (this.doneOpen) cx.spawn(async (cx) => this.loadDone(cx));
-    if (this.openKinds.size) cx.spawn(async (cx) => this.loadInbox(cx));
+    if (this.openKinds.size || this.pickedMessages.ids.size) cx.spawn(async (cx) => this.loadInbox(cx));
     if (this.answeredOpen) cx.spawn(async (cx) => this.loadAnswered(cx));
     if (this.view === "graph") await this.loadGraph(cx);
   }
@@ -1089,11 +1096,61 @@ export default class Queue extends View {
   async loadInbox(cx) {
     const folder = this.here, data = this.projects[folder]?.data;
     if (checking() || !data || Array.isArray(data.messages?.waiting)) return;
-    if (![...this.openKinds].some((key) => key.startsWith(`${folder}|`))) return;
+    const isPicking = this.pickedMessages.folder === folder && this.pickedMessages.ids.size > 0;
+    if (!isPicking && ![...this.openKinds].some((key) => key.startsWith(`${folder}|`))) return;
+    const seq = ++this.inboxSeq;
     const got = await this.readJson(folder, ["messages", "inbox", "--json"]);
-    if (!got.data) return;
+    if (!got.data || seq !== this.inboxSeq) return;
     this.inbox[folder] = got.data.filter((m) => m.waiting);
+    this.dropGoneMessages(folder);
     cx.notify();
+  }
+  // Takes the messages that wait no more out of the selection. It never adds one.
+  dropGoneMessages(folder) {
+    const picked = this.pickedMessages;
+    if (picked.folder !== folder) return;
+    const waiting = new Set(this.inbox[folder].map((m) => m.id));
+    for (const id of [...picked.ids]) {
+      if (waiting.has(id)) continue;
+      picked.ids.delete(id);
+      if (!picked.acted.has(id)) picked.gone++;
+    }
+  }
+  // The user selects the messages `ids`, or with `on` false takes them out.
+  pickMessages(ids, on, cx) {
+    this.pickedMessages.gone = 0;
+    for (const id of ids) this.pickedMessages.ids[on ? "add" : "delete"](id);
+    cx.notify();
+  }
+  // Send or Dismiss, of the messages `ids` or of all with null. One at a time in a project: its buttons are off until the
+  // messages are read again.
+  actOnMessages(folder, action, ids, cx) {
+    const key = `${folder}|messages`;
+    if (this.busy.has(key) || ids?.length === 0) return;
+    this.guard(folder, (cx) => {
+      if (this.busy.has(key)) return;
+      const picked = this.pickedMessages;
+      picked.gone = 0;
+      picked.acted = new Set(ids ?? picked.ids);
+      this.headerMsg = null;
+      this.busy.add(key);
+      cx.spawn(async (cx) => {
+        try {
+          const args = messageArgs(action, ids);
+          const r = await aqUser(folder, this.grantOf(folder).file, args, { timeout: 60000 }).catch((e) => ({ code: -1, stderr: String(e) }));
+          if (r?.code !== 0) {
+            picked.acted = new Set();
+            if (this.here === folder) { this.headerMsg = errText(r, `aq messages inbox --${action} failed`); this.headerAt = "messages"; }
+          }
+          await this.load(cx);
+          await this.loadInbox(cx);
+        } finally {
+          this.busy.delete(key);
+          cx.notify();
+        }
+      });
+      cx.notify();
+    }, cx, "messages");
   }
   async loadAnswered(cx) {
     if (!this.answeredOpen || checking()) return;
@@ -1568,8 +1625,7 @@ export default class Queue extends View {
     cx.notify();
   }
 
-  // `aq queue set <key> <value>`, `aq messages inbox --send` or `--dismiss` from the header; `at` is the header line it
-  // came from, which the password box and the error output show under. The project is read again at once, not at
+  // `aq queue set <key> <value>` from the header; `at` is the header line it came from, which the password box and the error output show under. The project is read again at once, not at
   // the next 30s.
   setOption(folder, args, cx, at = "switch") {
     this.guard(folder, (cx) => this.runOption(folder, args, cx, at), cx, at);
@@ -2686,11 +2742,31 @@ export default class Queue extends View {
     const messagesBlock = (folder, msgs, on, asks) => {
       const isOpen = (kind) => this.openKinds.has(`${folder}|${kind}`);
       // with no message there is nothing to send or dismiss: the button is greyed out and does nothing
-      const act = (action, label, color) => (msgs.count > 0
-        ? button(`messages-${action}`, label, (cx) => this.setOption(folder, messageArgs(action), cx, "messages"), color)
-        : div().id(`messages-${action}`).h(22).px(8).flex_none().flex().items_center().rounded(5).border_1()
+      const acting = this.busy.has(`${folder}|messages`);
+      const choice = (id, label, enabled, fn, color) => (enabled ? button(id, label, fn, color)
+        : div().id(id).h(22).px(8).flex_none().flex().items_center().rounded(5).border_1()
           .border_color(t.border).text_size(11.5).text_color(t.dim).child(label));
+      const act = (action, label, color) => choice(`messages-${action}`, label, msgs.count > 0 && !acting,
+        (cx) => this.actOnMessages(folder, action, null, cx), color);
       const opened = msgs?.kinds.filter(([kind]) => isOpen(kind)) ?? [];
+      // an aq whose status has the messages themselves knows no selection
+      const canPick = Boolean(msgs) && !Array.isArray(this.projects[folder].data.messages.waiting);
+      const picked = this.pickedMessages.folder === folder ? this.pickedMessages.ids : new Set();
+      const actPicked = (action, label, color) => choice(`messages-${action}-picked`, `${label} ${picked.size}`, picked.size > 0 && !acting,
+        (cx) => this.actOnMessages(folder, action, [...picked], cx), color);
+      const shown = opened.flatMap(([, , list]) => (list ?? []).map((m) => m.id));
+      const pickedOf = (list) => (list ?? []).filter((m) => picked.has(m.id)).length;
+      const messageHead = (kind, m) => {
+        const text = [kind, canPick && `#${m.id}`, m?.time].filter(Boolean).join(" · ");
+        if (!canPick) return div().text_size(10.5).text_color(t.dim).child(text);
+        const on = picked.has(m.id);
+        return Checkbox.new(`message-pick-${m.id}`).checked(on).accessibility_label(`Select message ${m.id}`).flex().items_center().gap(6).cursor_pointer()
+          .text_size(10.5).text_color(on ? t.foreground : t.dim)
+          .on_change((checked, cx) => this.pickMessages([m.id], checked, cx))
+          .child(div().size(13).flex_none().flex().items_center().justify_center().rounded(3).border_1().border_color(on ? t.accent : t.muted)
+            .text_color(t.accent).child(on ? "✓" : ""))
+          .child(div().child(text));
+      };
       const supported = this.designSupported(folder);
       const focus = focused();
       const source = focus?.pane || focus?.terminal ? this.designSource(focus) : this.designPress?.source;
@@ -2722,26 +2798,34 @@ export default class Queue extends View {
       const registered = supported ? this.projects[folder].data.project.design_terminal || "unset" : "unsupported by aq";
       return v_flex().px(14).pb(8).gap(6)
         .child(h_flex().id("messages-line").flex_wrap().gap(4).items_center().text_size(11.5)
-          .when(Boolean(msgs), (el) => el.child(toggle("auto-messages-toggle", "auto_messages", on, (cx) => this.setOption(folder, messageArgs("auto", on), cx, "messages"))))
+          .when(Boolean(msgs), (el) => el.child(toggle("auto-messages-toggle", "auto_messages", on, (cx) => this.setOption(folder, ["queue", "set", "auto_messages", on ? "off" : "on"], cx, "messages"))))
           .when(asks !== undefined, (el) => el.child(toggle("ask-user-toggle", "ask_user", Boolean(asks), (cx) => this.setOption(folder, ["queue", "set", "ask_user", asks ? "off" : "on"], cx, "messages"))))
           .child(setDesign)
           .child(div().text_size(10.5).text_color(t.dim).child(`registered: ${registered}`))
           .when(Boolean(msgs), (el) => el
           .child(div().pr(2).text_size(10.5).text_color(t.dim).child(`messages for design ${msgs.count}`))
           .child(div().id("messages-sent").text_size(10.5).text_color(t.dim).child(`sent, awaiting receipt: ${msgs.sent}`))
-          .children(msgs.kinds.map(([kind, n]) => tab(`messages-kind-${kind}`, `${kind} ${n}`, isOpen(kind), (cx) => {
+          .children(msgs.kinds.map(([kind, n, list]) => tab(`messages-kind-${kind}`, `${kind} ${n}${pickedOf(list) ? ` · ${pickedOf(list)} selected` : ""}`, isOpen(kind), (cx) => {
             const key = `${folder}|${kind}`;
             if (!this.openKinds.delete(key)) { this.openKinds.add(key); cx.spawn(async (cx) => this.loadInbox(cx)); }
           })))
-          .child(act("send", "Send", t.accent))
-          .child(act("dismiss", "Dismiss"))))
-        .when(opened.length > 0, (el) => el.child(v_flex().id("messages-texts").max_h(160).overflow_y_scrollbar().px(8).py(6).gap(6).rounded(6).bg(t.raised)
+          .child(act("send", "Send all", t.accent))
+          .child(act("dismiss", "Dismiss all"))))
+        // overflow_y_scroll and flex_none, as in noticesBox: the box keeps its height and scrolls by itself
+        .when(opened.length > 0, (el) => el.child(v_flex().id("messages-texts").flex_none().max_h(240).overflow_y_scroll().track_scroll(this.inboxScroll).px(8).py(6).gap(6).rounded(6).bg(t.raised)
           .text_size(11.5).line_height("16px")
           .children(opened.flatMap(([kind, , list]) => (list ?? [null]).map((m, i) => (list === null
             ? div().id(`messages-text-${kind}-loading`).text_color(t.dim).child("Loading…")
             : v_flex().id(`messages-text-${kind}-${m?.id ?? i}`).gap(1)
-              .child(div().text_size(10.5).text_color(t.dim).child([kind, m?.time].filter(Boolean).join(" · ")))
-              .child(div().text_color(t.foreground).whitespace_normal().child(String(m?.text ?? "")))))))));
+              .child(messageHead(kind, m))
+              .child(div().text_color(t.foreground).whitespace_normal().child(String(m?.text ?? "")))))))))
+        .when(canPick && this.pickedMessages.folder === folder && this.pickedMessages.gone > 0, (el) => el.child(div().id("messages-gone").text_size(10.5).text_color(t.ansi3)
+          .child(`${this.pickedMessages.gone} selected no longer wait: sent, dismissed or delivered`)))
+        .when(canPick && (opened.length > 0 || picked.size > 0), (el) => el.child(h_flex().id("messages-selected").flex_wrap().gap(4).items_center().text_size(11.5)
+          .child(choice("messages-pick-all", "Select all shown", shown.length > 0, (cx) => this.pickMessages(shown, true, cx)))
+          .child(choice("messages-pick-none", "Clear", picked.size > 0, (cx) => this.pickMessages([...picked], false, cx)))
+          .child(actPicked("send", "Send selected", t.accent))
+          .child(actPicked("dismiss", "Dismiss selected"))));
     };
     const msgs = headP ? messagesOf(hereP.data, this.inbox?.[this.here] ?? null) : null;
 
