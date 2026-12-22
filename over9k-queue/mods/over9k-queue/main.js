@@ -160,7 +160,7 @@ const MERGED = ".aq/merged.json"; // the merged config, written by aq once the q
 const viaShell = (name) => `exec "\${SHELL:-/bin/sh}" -c '${name} "$@"' ${name} "$@"`;
 const AQ = viaShell("aq");
 const DISK_WATCH = viaShell("disk_watch");
-const CLI = 4; // the version of aq's commands this panel is written for (`cli` of `aq status --json`, decision 196)
+const CLI = 5; // the version of aq's commands this panel is written for (`cli` of `aq status --json`, decision 196)
 const DESIGN_TERMINAL = "design-terminal";
 const USAGE_TIMEOUT = 300000; // `--usage` runs du over the agent folders
 const PASSWORD_TIMEOUT = 60000; // the password box closes after this long with no input (decision 70)
@@ -2431,7 +2431,7 @@ export default class Queue extends View {
         const info = r.choices.find((c) => c.choice === name) ?? {};
         const off = running || info.available === false;
         return button(`recover-${name}-${key}`, off && this.busy.has(key) ? "Running…" : label, (cx) => {
-          if (!this.busy.has(key) && r.state === "pending" && info.available !== false) this.act(f, r.id, ["queue", "recover-worker", r.id, `--${name}`], cx);
+          if (!this.busy.has(key) && r.state === "pending" && info.available !== false) this.act(f, r.id, ["agent", name === "new" ? "replace" : "resume", r.id], cx);
         }, off ? t.dim : t.accent);
       };
       const resume = r.choices.find((c) => c.choice === "resume") ?? {};
