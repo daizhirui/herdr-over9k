@@ -54,7 +54,7 @@
 // The panel's top, from the top (queue_panel.zh 2.3 item 1):
 // 1. "Queue", the project you're in, its id prefix (`id_prefix`, when it has one), whether its daemon
 //    runs and whether it was stopped (`stopped`), its last tick (red when it failed).
-// 2. The counts of the groups, the tokens used and the lowest free space.
+// 2. The counts of the groups, ready cards apart from the other drafts, the tokens used and the lowest free space.
 // 3. Its switches, in the order of the work: auto_ready, auto_impl, auto_decide, auto_merge and
 //    merge_test (turning auto_impl or auto_decide on takes a second click; off takes one), each an
 //    `aq queue set`. A switch says its name only: it is green when on and muted when off, and its tooltip and
@@ -276,6 +276,12 @@ const statusLabel = (status, ready) => status === "draft" && ready === true ? "r
 const readyOf = (tasks, id) => tasks?.find((x) => x.id === id)?.ready;
 // Decision 235: a card design marked ready (`aq task ready`) that is in no task set yet.
 const isReady = (task) => task.ready === true && !task.set_id && task.status === "draft";
+// The groups the header counts: a card marked ready counts apart from the other drafts, in a task set or not.
+const COUNT_GROUPS = [...GROUPS.filter(([k]) => k !== "done"), ["ready", "Ready"]];
+function countGroupOf(task, project, tasks) {
+  const group = groupOf(task, project, tasks);
+  return group === "draft" && statusLabel(task.status, task.ready) === "ready" ? "ready" : group;
+}
 // The task set of the `sets` of `aq task-set ls --json` the task is a card of, or null.
 const setOf = (data, task) => data?.sets?.find((s) => s.id === task.set_id && s.cards?.includes(task.id)) ?? null;
 // The rows of the lists with those asked on demand; a row of the lists is the newer one.
@@ -2865,8 +2871,8 @@ export default class Queue extends View {
           .child(`No task matches "${query}".${this.graphAll ? "" : ' Tasks that ended earlier are hidden: the "All tasks" switch shows all.'}`)));
     };
     // The header counts every task by its state, also those shown under Ready or a task set.
-    const states = rows.map((r) => groupOf(r.task, r.project, r.tasks));
-    const counts = GROUPS.filter(([k]) => k !== "done").map(([k, label]) => [states.filter((s) => s === k).length, label])
+    const states = rows.map((r) => countGroupOf(r.task, r.project, r.tasks));
+    const counts = COUNT_GROUPS.map(([k, label]) => [states.filter((s) => s === k).length, label])
       .filter(([n]) => n > 0).map(([n, label]) => `${n} ${label.toLowerCase()}`);
     const tick = headP?.last_tick?.time ? headP.last_tick : null;
     const goal = goalLine(headP?.goal);
