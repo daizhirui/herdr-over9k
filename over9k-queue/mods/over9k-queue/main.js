@@ -22,7 +22,7 @@
 // from `.aq/merged.json`, which aq writes (decision 189); while a project has
 // no merged.json, the panel says its queue has not been started and runs no aq for it.
 // Groups: Needs you, Blocked (with its reason), Ready, one per task set, Set review,
-// In progress, Drafts, Done (folded). A row: id, title, role
+// In progress, Drafts, Done (folded; a complete probe reads `self-checked` there). A row: id, title, role
 // and state, failures; a click opens it: the plan changes, the task's files (read in the
 // note reader of note-viewer.js, queue_panel.zh 2.3.1), a label for each of its agents (the
 // card reviewer of a task in a card review too, `set_review_terminal`), its FAIL-<id> tab and
@@ -246,7 +246,7 @@ const runningOf = (r) => {
 
 // Where each state shows. A verified impl task waits for Merge only when the
 // project doesn't merge on its own (auto_merge off); exp tasks end at verified,
-// review and analysis tasks at reviewed (decision 222).
+// review and analysis tasks at reviewed (decision 222), and so does a probe (decision 442).
 const GROUPS = [
   ["need", "Needs you"], ["blocked", "Blocked"], ["setreview", "Set review"], ["active", "In progress"], ["draft", "Drafts"], ["done", "Done"],
 ];
@@ -266,13 +266,16 @@ function groupOf(task, project, tasks = []) {
   if (s === "verified" && task.role !== "exp" && task.merge_conflict && !task.resolved_by
     && !tasks.some((x) => x.resolves === task.id && !isOver(x))) return "need";
   if (s === "verified") return task.role === "exp" ? "done" : project?.auto_merge && !task.merge_error ? "active" : "need";
-  if (s === "reviewed" && (task.role === "review" || task.role === "analysis")) return "done";
+  if (s === "reviewed" && ["review", "analysis", "probe"].includes(task.role)) return "done";
   if (s === "draft" || s === "rejected") return "draft";
   if (s === "merged" || s === "dropped" || s === "reverted") return "done";
   return "active"; // approved, running, submitted, reviewed, rework
 }
 // Decision 323: a draft that design marked ready reads `ready`, wherever its status is shown. The status stays `draft`.
-const statusLabel = (status, ready) => status === "draft" && ready === true ? "ready" : status;
+// Decision 442: a probe at `reviewed` is complete and nobody reviewed it, so it reads `self-checked`.
+const isSelfChecked = (status, role) => status === "reviewed" && role === "probe";
+const statusLabel = (status, ready, role) => status === "draft" && ready === true ? "ready"
+  : isSelfChecked(status, role) ? "self-checked" : status;
 const readyOf = (tasks, id) => tasks?.find((x) => x.id === id)?.ready;
 // Decision 235: a card design marked ready (`aq task ready`) that is in no task set yet.
 const isReady = (task) => task.ready === true && !task.set_id && task.status === "draft";
@@ -487,6 +490,7 @@ function taskFacts(task) {
     ["Workdir", task.workdir],
     ["GPUs", task.run_gpus?.join(", ")],
     ["Retry note", task.retry_note],
+    ["Report", isSelfChecked(task.status, task.role) ? "checked by its own worker, not verified independently" : null],
   ].filter(([, value]) => value);
 }
 // Decision 146: a task of a task set shows as <set_id>-<task_id>; commands still take the task id.
@@ -563,7 +567,9 @@ function searchMatches(folders, graphs, text) {
   return folders.flatMap((f) => (graphs[f]?.data?.rows ?? []).filter(found).map((g) => `${f}|${g.id}`));
 }
 // The cards of the graph's rows: those of the sets, and the rows that are a card.
-const graphCards = (rows) => rows.flatMap((g) => (g.cards ? g.cards.map((c) => ({ ...c, set_id: g.id, label: c.id })) : [g]));
+// A probe's cards get their role, which the graph's rows do not have, from the kind of the set.
+const graphCards = (rows) => rows.flatMap((g) => (g.cards
+  ? g.cards.map((c) => ({ ...c, ...(g.kind === "probe" && { role: "probe" }), set_id: g.id, label: c.id })) : [g]));
 // What the lines down from a graph row are: "→ ts001: depends, 2 shared files", a target not drawn as "(not shown)".
 function linkTexts(g) {
   const hidden = g.hidden ?? [], links = (g.links ?? []).filter((l) => l.label);
@@ -2185,7 +2191,7 @@ export default class Queue extends View {
           .when(!r.staged, (el) => el.child(badge(`${task.expedited ? "↑" : ""}${task.role ?? "?"}`)))
           .when(Boolean(r.staged && task.expedited), (el) => el.child(badge("↑")))
           .when(!r.staged && Boolean(machine), (el) => el.child(badge(machine)))
-          .child(badge(statusLabel(task.status, task.ready) ?? "?", ...statusColor(task.status)))
+          .child(badge(statusLabel(task.status, task.ready, task.role) ?? "?", ...statusColor(task.status)))
           .children(marksOf(task, key))
           .children(!r.inSet && oneCardSet(folder, task) ? levelMark(oneCardSet(folder, task), `${folder}|${task.set_id}`) : [])
           .when((this.projects[folder]?.data?.recoveries ?? []).some((x) => x.ident === task.id || (!r.inSet && x.ident === task.set_id)), (el) => el.child(badge("worker ended", t.ansi3)))
@@ -2348,7 +2354,7 @@ export default class Queue extends View {
           .hover((s) => s.bg(t.hover))
           .on_click((_e, cx) => select(c.id, cx))
           .child(div().flex_none().text_size(11.5).text_color(t.dim).child(c.id))
-          .child(badge(statusLabel(c.status, readyOf(this.projects[folder]?.data?.tasks, c.id)) ?? "?", ...statusColor(c.status))))
+          .child(badge(statusLabel(c.status, readyOf(this.projects[folder]?.data?.tasks, c.id), g.kind) ?? "?", ...statusColor(c.status))))
           .child(title(c.id, c.title || c.id));
         return h_flex().w_full().flex_none().gap(6).child(past()).child(line);
       });
@@ -2379,7 +2385,7 @@ export default class Queue extends View {
               .child(h_flex().min_h(28).px(8).gap(7).items_center()
                 .child(div().flex_none().text_size(11.5).text_color(t.dim).child(g.label ?? g.id))
                 .child(div().flex_1().min_w(0).truncate().text_size(12.5).child(g.title || g.id))
-                .child(badge(statusLabel(g.status, readyOf(tasks, g.id)) ?? "?", ...statusColor(g.status)))
+                .child(badge(statusLabel(g.status, readyOf(tasks, g.id), g.role) ?? "?", ...statusColor(g.status)))
                 .children(marksOf(task, `graph|${key}`))
                 .when(Boolean(task.merge_test), (el) => el.child(badge(`test: ${task.merge_test}`, testColor(testState(task.merge_test))))))
               .when(task.status === "blocked", (el) => el.child(div().px(8).pb(5).pl(30).text_size(11.5).line_height("16px")
