@@ -99,7 +99,7 @@ allTime.cost_curve.undated = { roles: { impl: 0, review: 0.25 }, total: 0.25, un
 // Opening reads all time, with one request and no --since. The curve is off.
 await click("role-head");
 assert.equal(asked.length, 1);
-assert.deepEqual(asked[0].args, ["report", "usage", "--by-role", "--json"]);
+assert.deepEqual(asked[0].args, ["report", "token-usage", "--by-role", "--json"]);
 assert.match(words(render()), /Loading…/);
 asked[0].answer(allTime);
 await settle();
@@ -136,7 +136,7 @@ assert.ok(byId(render(), "role-impl-m"));
 // A change of range is one request with its --since; the curve stays on.
 await click("role-range-24h");
 assert.equal(asked.length, 2);
-assert.deepEqual(asked[1].args, ["report", "usage", "--by-role", "--json", "--since", "24h"]);
+assert.deepEqual(asked[1].args, ["report", "token-usage", "--by-role", "--json", "--since", "24h"]);
 assert.match(words(render()), /Loading…/);
 asked[1].answer(report({ impl: [2], design: [1] }, 1, [
   ["2026-12-14T09:00", "2026-12-14T10:00", { impl: 0, design: 1 }, 1],
