@@ -51,6 +51,7 @@ const readRequests = [];
 const commands = [];
 const unexpectedExec = [];
 let selected = alpha;
+let inPanel = false; // the keyboard is in the panel: no pane is focused
 let changed = Promise.withResolvers();
 
 function signal() {
@@ -117,7 +118,7 @@ const host = {
     props() {}, setShared() {}, openOverlay() {}, closeOverlay() {},
     home: () => "/fixture",
     shared: () => undefined,
-    focused: () => ({ ...selected, cwd: selected.folder }),
+    focused: () => (inPanel ? {} : { ...selected, cwd: selected.folder }),
     panes: () => [{ ...selected, cwd: selected.folder }],
     terminals: () => [{ address: selected.terminal, state: "live", cwd: selected.folder }],
     spaces: () => [{ active: true, folder: selected.folder, tabs: [{ active: true, id: selected.tab }] }],
@@ -349,5 +350,43 @@ await test("an expired grant applies no stale choice, and a refusal claims no su
   assert.match(words(header("header-error")), /needs an admin grant/);
   assert.ok(hasDestination(alpha, alpha.initialDestination));
   assert.equal(panel.grants.size, 0); // the next click asks for the password again
+  assert.deepEqual(unexpectedExec, []);
+});
+
+await test("a pane focused while the password box is open drops the click, also when its own is focused again", async () => {
+  await select(beta, beta.initialDestination);
+  await select(alpha, alpha.initialDestination);
+  const both = [session(first, "claude"), session(second, "codex")];
+  const focus = (pane, panelHasKeyboard = false) => {
+    selected = pane;
+    inPanel = panelHasKeyboard;
+    panel.findHere(cx);
+  };
+  // the click waits for the password, the focus goes through `visit`, then the password is accepted
+  const clickAndWait = (visit, choice) => {
+    panel.grants.clear();
+    press(alpha);
+    if (choice) choose(choice);
+    const { run } = panel.ask;
+    for (const step of visit) focus(...step);
+    panel.closePassword();
+    panel.grants.set("", grant);
+    run(cx);
+  };
+
+  for (const [candidates, choice] of [[sole, null], [both, second]]) {
+    await read(alpha, alpha.initialDestination, candidates);
+    for (const visit of [[[other], [alpha]], [[other], [alpha, true]]]) {
+      const before = commands.length;
+      clickAndWait(visit, choice);
+      assert.equal(commands.length, before);
+      assert.match(words(header("header-error")), /target changed/);
+      focus(alpha);
+    }
+    // the keyboard alone moves to the panel: the click stands
+    clickAndWait([[alpha, true]], choice);
+    await finish(sent(alpha, choice ?? first), alpha);
+    focus(alpha);
+  }
   assert.deepEqual(unexpectedExec, []);
 });

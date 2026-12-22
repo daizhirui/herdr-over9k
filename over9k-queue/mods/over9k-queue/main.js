@@ -871,14 +871,15 @@ export default class Queue extends View {
   findHere(cx) {
     const f = focused(), s = spaces().find((x) => x.active);
     this.lastFocus = focusSource(f) ?? this.lastFocus;
-    // Another pane was focused while the design sessions were offered: a choice no longer applies.
-    if (this.designChoice && (f?.pane || f?.terminal) && !this.sameDesignSource(this.designSource(f), this.designChoice.source)) {
-      this.designChoice.moved = true;
+    // Another pane was focused while the design sessions were offered, or while a click waited for the password: that
+    // click no longer applies, also when its pane is focused again.
+    for (const press of [this.designChoice, this.ask?.design]) {
+      if (press && (f?.pane || f?.terminal) && !this.sameDesignSource(this.designSource(f), press.source)) press.moved = true;
     }
     // The keyboard in the note reader is no terminal's: keep the project of the one it came from.
     const note = openNoteState();
     if (note && !focusSource(f) && s?.tabs.some((tab) => tab.active && tab.id === note.prior?.tab)) return;
-    const held = this.ask?.designSource ?? this.designPress?.source ?? this.designChoice?.source;
+    const held = this.ask?.design?.source ?? this.designPress?.source ?? this.designChoice?.source;
     const cwd = this.designSource(f)?.cwd ||
       (!f?.pane && !f?.terminal && s?.tabs.some((tab) => tab.active && tab.id === held?.tab) ? held.cwd : f?.cwd);
     if (s?.machine) return this.findThere(s.machine, (cwd || s.folder || "").replace(/\/+$/, ""), cx);
@@ -902,7 +903,7 @@ export default class Queue extends View {
   // The project you're in changes. The last one is kept (also over a restart) for findThere.
   setHere(here, cx) {
     if (here === this.here) return;
-    if (this.ask?.designSource) this.closePassword();
+    if (this.ask?.design) this.closePassword();
     this.designChoice = null;
     this.autoImplArmed = false;
     this.autoDecideArmed = false;
@@ -1032,7 +1033,7 @@ export default class Queue extends View {
       const session = code === null ? [] : ["--session", code];
       this.runOption(folder, ["queue", DESIGN_TERMINAL, source.address, ...session], cx, "messages", key);
     }, cx, "messages");
-    if (this.ask?.folder === folder && this.ask.at === "messages") this.ask.designSource = source;
+    if (this.ask?.folder === folder && this.ask.at === "messages") this.ask.design = press;
   }
 
   // A set with more than one card shows with its cards: scroll to it. A set of one card has no
