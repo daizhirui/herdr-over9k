@@ -40,7 +40,10 @@ const { alpha, beta } = fixture;
 // A second agent pane in alpha's folder.
 const other = { ...alpha, pane: "pane-other", terminal: "t12" };
 const session = (code, agent, selected = false) => ({ code, agent, registered: "2026-12-14T05:00:00+00:00", selected });
-const sole = [session("D1", "claude")];
+// Codes as a queue might give them: nothing may rest on a particular one.
+const start = 10 + Math.floor(Math.random() * 80);
+const [first, second] = [`D${start}`, `D${start + 1}`];
+const sole = [session(first, "claude")];
 let grant = { file: "/fixture/grant", expires: Infinity };
 const ok = (stdout = "") => ({ code: 0, stdout });
 const never = new Promise(() => {});
@@ -195,7 +198,7 @@ function sent(project, code) {
 
 function clickRegister(project) {
   press(project);
-  return sent(project, "D1");
+  return sent(project, first);
 }
 
 const words = (node) => (typeof node === "string" ? node : [...(node?.items ?? [])].map(words).join(" "));
@@ -285,15 +288,15 @@ await test("no session, a sole one and several are told, paired and offered", as
   assert.match(words(header("design-pairing")), /not paired/);
 
   // several: each with its code, agent and time; only the chosen one is sent
-  const several = [session("D1", "claude"), session("D2", "codex")];
+  const several = [session(first, "claude"), session(second, "codex")];
   await read(alpha, alpha.initialDestination, several);
   press(alpha);
   assert.equal(commands.length, before);
-  for (const [code, agent] of [["D1", "claude"], ["D2", "codex"]]) {
+  for (const [code, agent] of [[first, "claude"], [second, "codex"]]) {
     assert.match(words(header(`design-candidate-${code}`)), new RegExp(`${code} · ${agent} · registered \\d\\d-\\d\\d`));
   }
-  choose("D2");
-  await finish(sent(alpha, "D2"), alpha);
+  choose(second);
+  await finish(sent(alpha, second), alpha);
   assert.equal(header("design-candidates"), undefined);
 
   // another pane is focused while they are offered: nothing is sent, also after the focus comes back
@@ -302,7 +305,7 @@ await test("no session, a sole one and several are told, paired and offered", as
   selected = other;
   panel.findHere(cx);
   selected = alpha;
-  choose("D1");
+  choose(first);
   assert.equal(commands.length, before + 1);
   assert.match(words(header("header-error")), /target changed/);
 
@@ -314,8 +317,8 @@ await test("no session, a sole one and several are told, paired and offered", as
   assert.equal(header("design-candidates"), undefined);
 
   // the paired selection shows its code and agent
-  await read(alpha, alpha.terminal, [session("D1", "claude"), session("D2", "codex", true)]);
-  assert.match(words(header("design-pairing")), /paired: D2 codex/);
+  await read(alpha, alpha.terminal, [session(first, "claude"), session(second, "codex", true)]);
+  assert.match(words(header("design-pairing")), new RegExp(`paired: ${second} codex`));
   assert.equal(commands.length, before + 1);
 });
 
@@ -339,7 +342,7 @@ await test("an expired grant applies no stale choice, and a refusal claims no su
   panel.findHere(cx);
 
   press(alpha);
-  const refused = sent(alpha, "D1");
+  const refused = sent(alpha, first);
   refused.reply.resolve({ code: 2, stderr: "aq: aq queue design-terminal needs an admin grant: run `aq admin`" });
   replyStatus(await nextRead(alpha), alpha.initialDestination);
   await refused.completed;
