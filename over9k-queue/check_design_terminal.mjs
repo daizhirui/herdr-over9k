@@ -73,7 +73,8 @@ const host = {
   "gpui-base": {
     v_flex: element, h_flex: element,
     InputState: { new: () => ({ on() {}, set_masked() {}, set_value() {}, value: () => "" }) },
-    Input: { new: element }, ScrollHandle: { new: () => ({}) }, TextView: {},
+    Input: { new: element }, ScrollHandle: { new: () => ({ scroll_to_item() {} }) }, TextView: {},
+    Checkbox: { new: (id) => element().id(id) },
   },
   herdr: {
     appHome: () => "/fixture",

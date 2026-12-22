@@ -26,6 +26,7 @@ export const div = () => el("div"), svg = () => el("svg"), v_flex = () => el("v_
 export const Input = { new: () => el("input") };
 export const InputState = { new: () => ({ value: () => "", set_value() {}, on() {}, focus() {}, set_masked() {} }) };
 export const ScrollHandle = { new: () => ({ scroll_to_item() {} }) };
+export const Checkbox = { new: (id) => el("checkbox").id(id) };
 export const PathBuilder = { stroke: (width) => ({ width, parts: [],
   move_to(x, y) { this.parts.push([[x, y]]); return this; },
   line_to(x, y) { this.parts.at(-1).push([x, y]); return this; },
@@ -61,6 +62,7 @@ const view = Object.assign(Object.create(Queue.prototype), {
   graphs: {}, graphOpen: {}, search: InputState.new(), errors: {}, busy: new Set(), picked: new Set(),
   doneOpen: false, disk: {}, machines: [], clean: {}, openKinds: new Set(), openWorkers: new Map(), grants: new Map(), ask: null,
   scroll: ScrollHandle.new(), reason: InputState.new(), maxHoursInput: InputState.new(),
+  inbox: {}, inboxSeq: 0, inboxScroll: ScrollHandle.new(), pickedMessages: { folder: "/p", ids: new Set(), acted: new Set(), gone: 0 },
   roleOpen: false, roleRange: "all", roleChart: false, roleScroll: ScrollHandle.new(), roleUsage: null, roleSeq: 0,
 });
 const render = () => view.render(cx);

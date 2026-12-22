@@ -105,6 +105,7 @@ const modules = {
         value: () => value, set_value: (v) => { value = v; }, focus() {}, set_masked() {} };
     } },
     Input: { new: () => element() },
+    Checkbox: { new: (id) => element().id(id) },
     // Herdr refuses a new handle while a view renders.
     ScrollHandle: { new: () => {
       assert.ok(!host.rendering, "ScrollHandle.new() during render");
