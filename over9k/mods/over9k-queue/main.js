@@ -99,6 +99,15 @@
 //    whether it works, waits for your answer, is stuck or recovers, its scope, next step, terminals and
 //    open questions) and the last merge test of each integration branch.
 // 7. The tabs, and in the graph its search.
+//    Above the tabs, in every view, is the active debt scan (decisions 435 to 437: `debt_scan` of `aq status --json`):
+//    its phase, time, cost, settings and worker, with Cancel (a second click confirms), and Resume when it is interrupted.
+// Debt (decisions 435 to 437; hidden with an aq that has no `debt_scan`): a third view next to List and Graph, with the
+// number of open items (`aq debt ls --json`). It shows the totals, the last scan, the items by source or the paid ones,
+// and per opened item its scores, Score (`aq debt score`), Pay (`aq debt pay`, a second click confirms) and what each scan
+// found of it (`aq debt info <id> --json`). Report and History read `aq debt scan --report <id> --json` and
+// `aq debt scan --history --json`. Scan opens a form: the scope, the coding agent, the model and the effort. Next asks aq
+// what a start would do (`--preview --json`), which starts nothing; Start sends that same plan (`--confirm`). A change in
+// the form drops the plan, and Cancel only closes the form.
 // Footer: whether `aq queue run` serves the project (Start: `aq queue ensure --start`); free space
 // per machine and volume (this one's `disk_watch check --json`, each worker
 // machine's through `exec(…, { on })`, machines from `hc machine ls`); open, the
@@ -113,7 +122,7 @@
 // design's command, so it needs no admin grant. aq's warnings show in the opened row.
 // User-only buttons (approve, reject, merge, drop, revert, the auto_ready / auto_impl / auto_decide / auto_merge /
 // merge_test / max-hours / auto_messages / ask_user switches, Send, Dismiss, Start, Show, Park, Resume, Replace, and the goal's: saving Set or Edit, Resume and
-// Cancel goal) need an admin grant (decisions 66–72): with none that is still
+// Cancel goal, and the debt's: Next, Start, Resume, Cancel, Score and Pay) need an admin grant (decisions 66–72): with none that is still
 // valid, the panel first asks for the aq password in a box in the header (shown
 // as dots; closed after 60s with no input, and the command is not run). The password
 // goes to `aq admin --issue-token --password-file <file>` through a 0600 file in a
@@ -242,6 +251,23 @@ const parse = (text) => { try { return JSON.parse(text); } catch { return null; 
 const errText = (r, fallback) => ((r?.stderr ?? "").trim() || (r?.stdout ?? "").trim() || fallback);
 // The warning lines `aq task ready` printed (`warning: <id>: ...`), one text; "" with none.
 const warningText = (r) => (r?.stdout ?? "").split("\n").filter((line) => line.startsWith("warning:")).join("\n");
+const DEBT_SCORES = ["impact", "risk", "effort"];
+const DEBT_FILTERS = [["all", "All"], ["code", "Code"], ["design", "Design"], ["paid", "Paid"]];
+const DEBT_PHASES = ["measure", "revalidate", "investigate", "verify", "prioritize"];
+const DEBT_OUTCOMES = ["new", "confirmed", "resolved", "uncertain"];
+const capital = (word) => word.charAt(0).toUpperCase() + word.slice(1);
+const debtScope = (scope) => scope || "Entire repository";
+const debtCost = (scan) => (scan.cost == null ? "no usage recorded yet"
+  : `${fmtCost(scan.cost)}${scan.unpriced?.length ? ` (without ${scan.unpriced.join(", ")})` : ""}`);
+// The phase, with a count only when the worker gave one.
+const debtPhase = (scan) => `${capital(scan.phase)}${scan.total != null ? ` ${scan.done}/${scan.total}` : ""}`;
+const debtSettings = (scan) => [scan.agent, scan.model, scan.effort].filter(Boolean).join(" · ");
+const debtScores = (item) => `Impact ${item.impact} · Risk ${item.risk} · Effort ${item.effort} · Priority ${item.priority}`;
+const debtCounts = (scan) => `${DEBT_OUTCOMES.map((k) => `${capital(k)} ${scan.counts[k]}`).join(" · ")} · Priority ${scan.before} → ${scan.after}`;
+const debtEvidence = (e) => (e.gone ? `${e.path} is gone` : `${e.path}:${e.line}  ${e.text.trim()}`);
+// The settings of `aq debt scan`: one word each, so a value cannot be read as an option.
+const debtScanArgs = (wanted) => ["debt", "scan", ...["agent", "model", "effort"].filter((k) => wanted[k]).map((k) => `--${k}=${wanted[k]}`)];
+const debtPathArgs = (wanted) => (wanted.path ? ["--", wanted.path] : []);
 // What `aq queue running` said: true or false; undefined for an answer that says neither (a failed or timed-out check,
 // an `aq` without the command).
 const runningOf = (r) => {
@@ -759,7 +785,7 @@ export default class Queue extends View {
     this.openedFor = null; // "machine|project|set" of the set last opened for such a space
     this.scrollTo = null; // that set, for the next frame to scroll to: { list: key, graph: key }
     this.projects = {}; // folder -> { queue: bool, unstarted: bool (no MERGED yet), data: aq status --json, herdr, error }
-    try { this.view = localStorage.getItem("queue.view") === "graph" ? "graph" : "list"; } catch { this.view = "list"; }
+    try { const view = localStorage.getItem("queue.view"); this.view = ["graph", "debt"].includes(view) ? view : "list"; } catch { this.view = "list"; }
     try { this.graphAll = localStorage.getItem("queue.graphAll") === "1"; } catch { this.graphAll = false; }
     this.graphs = {}; // folder -> { all, data: aq task-set graph --json } or { all, error }
     this.graphSeq = 0; // a newer read makes an older one's answer stale
@@ -841,6 +867,22 @@ export default class Queue extends View {
     this.maxHoursInput = InputState.new({ placeholder: "off" });
     this.maxHoursInput.on("submit", (_e, cx) => this.submitMaxHours(cx));
     this.maxHoursSynced = ""; // the project's value the input last took
+    this.debts = {}; // folder -> { list: aq debt ls --json, scans: aq debt scan --history --json, error }
+    this.debtSeq = 0; // a newer read makes an older one's answer stale
+    this.debtFilter = "all"; // one of DEBT_FILTERS
+    this.debtHistory = false; // the ended scans show in place of the items
+    this.debtPick = null; // what is open in the Debt view: { folder, kind: "item" or "scan", id }
+    this.debtDetail = null; // its answer: { data } or { error }
+    this.debtScore = null; // the scores being edited: { folder, id, impact, risk, effort }
+    this.debtArmed = null; // the Pay or Cancel that asks for a second click: "<action>|<folder>|<id>"
+    // The open scan form: { folder, whole, agent, effort, plan: what aq said a start would do, wanted: for which settings }
+    this.debtForm = null;
+    this.debtPath = InputState.new({ placeholder: "src/app" });
+    this.debtModel = InputState.new({ placeholder: "the agent's default" });
+    for (const input of [this.debtPath, this.debtModel]) {
+      input.on("change", (_e, cx) => { this.dropDebtPlan(); cx.notify(); });
+      input.on("submit", (_e, cx) => this.previewDebtScan(cx));
+    }
     this.runningBusy = false; // refreshRunning's check is in flight
     this.kick = null; // wakes the watch loop when the watched folders change
     this.findHere(cx);
@@ -909,6 +951,8 @@ export default class Queue extends View {
     this.autoDecideArmed = false;
     this.goalArmed = false;
     this.goalForm = null;
+    this.closeDebtForm();
+    this.debtPick = this.debtDetail = this.debtScore = this.debtArmed = null;
     this.headerMsg = null;
     this.here = here;
     this.hereVersion++;
@@ -1129,6 +1173,7 @@ export default class Queue extends View {
     if (this.openKinds.size || this.pickedMessages.ids.size) cx.spawn(async (cx) => this.loadInbox(cx));
     if (this.mergesOpen) cx.spawn(async (cx) => this.loadMerges(cx));
     if (this.answeredOpen) cx.spawn(async (cx) => this.loadAnswered(cx));
+    if (this.debtFolders().length) cx.spawn(async (cx) => this.loadDebt(cx));
     if (this.view === "graph") await this.loadGraph(cx);
   }
 
@@ -1390,7 +1435,8 @@ export default class Queue extends View {
   setView(view, cx) {
     this.view = view;
     try { localStorage.setItem("queue.view", view); } catch {}
-    if (view === "graph") { this.dropDone(); cx.spawn(async (cx) => this.loadGraph(cx)); }
+    if (view === "debt") { this.dropDone(); cx.spawn(async (cx) => this.loadDebt(cx)); }
+    else if (view === "graph") { this.dropDone(); cx.spawn(async (cx) => this.loadGraph(cx)); }
     else if (this.doneOpen) cx.spawn(async (cx) => this.loadDone(cx));
   }
   setGraphAll(on, cx) {
@@ -1398,6 +1444,149 @@ export default class Queue extends View {
     try { localStorage.setItem("queue.graphAll", on ? "1" : "0"); } catch {}
     this.graphs = {};
     cx.spawn(async (cx) => this.loadGraph(cx));
+  }
+
+  // --- the tech debt and its scans (decisions 435 to 437) ---
+  // The shown projects whose aq has debt scans.
+  debtFolders() {
+    return this.shownFolders().filter((f) => this.projects[f]?.data && this.projects[f].data.debt_scan !== undefined);
+  }
+  // The items of each shown project, for the number on the tab. The scans and what is open are read in the Debt view only.
+  async loadDebt(cx) {
+    if (checking()) return;
+    const seq = ++this.debtSeq, inView = this.view === "debt";
+    const got = await Promise.all(this.debtFolders().map(async (folder) => {
+      const [list, scans] = await Promise.all([this.readJson(folder, ["debt", "ls", "--json"]),
+        inView ? this.readJson(folder, ["debt", "scan", "--history", "--json"]) : {}]);
+      const before = this.debts[folder]; // a failed read keeps what shows, with its error
+      return [folder, { list: list.data ?? before?.list, scans: scans.data ?? before?.scans ?? null, error: list.error ?? scans.error ?? null }];
+    }));
+    if (seq !== this.debtSeq) return;
+    this.debts = Object.fromEntries(got);
+    cx.notify();
+    if (inView) await this.loadDebtDetail(cx);
+  }
+  async loadDebtDetail(cx) {
+    const pick = this.debtPick;
+    if (!pick) return;
+    const isScan = pick.kind === "scan";
+    const { data, error } = await this.readJson(pick.folder,
+      isScan ? ["debt", "scan", "--report", pick.id, "--json"] : ["debt", "info", pick.id, "--json"]);
+    if (pick !== this.debtPick) return;
+    this.debtDetail = { error, data: isScan ? data?.scan : data };
+    cx.notify();
+  }
+  isDebtPick(folder, kind, id) {
+    return this.debtPick?.folder === folder && this.debtPick.kind === kind && this.debtPick.id === id;
+  }
+  // Opens an item or the report of a scan. The open one is closed.
+  pickDebt(folder, kind, id, cx) {
+    this.debtPick = this.isDebtPick(folder, kind, id) ? null : { folder, kind, id };
+    this.debtDetail = this.debtScore = this.debtArmed = null;
+    if (this.debtPick) cx.spawn(async (cx) => this.loadDebtDetail(cx));
+    cx.notify();
+  }
+  // One user-only command of the debt. `wanted` says, after the password too, whether it is still wanted; `done` gets the
+  // answer. An error shows in the project's Debt view. A click while the same command runs sends nothing.
+  runDebt(folder, name, args, cx, { wanted = () => true, done = () => {} } = {}) {
+    const key = `${folder}|debt-${name}`, errorKey = `${folder}|debt`;
+    if (this.busy.has(key)) return;
+    this.guard(folder, (cx) => {
+      if (this.busy.has(key) || !wanted()) return;
+      this.busy.add(key);
+      delete this.errors[errorKey];
+      const tokenFile = this.grantOf(folder).file;
+      cx.spawn(async (cx) => {
+        const r = await aqUser(folder, tokenFile, args, { timeout: 120000 }).catch((e) => ({ code: -1, stderr: String(e) }));
+        this.busy.delete(key);
+        if (r?.code === 0) done(r);
+        else {
+          this.errors[errorKey] = errText(r, `aq debt ${args[1]} failed`);
+          // aq no longer takes the grant: the next click asks for the password again
+          if (/needs an admin grant/.test(r?.stderr ?? "")) this.grants.delete(machineOf(folder));
+        }
+        cx.notify();
+        await this.load(cx);
+      });
+      cx.notify();
+    }, cx, "debt");
+  }
+  // The first click only asks.
+  confirmDebt(key, send, cx) {
+    if (this.debtArmed !== key) { this.debtArmed = key; return cx.notify(); }
+    this.debtArmed = null;
+    send();
+  }
+  payDebt(folder, id, cx) {
+    this.confirmDebt(`pay|${folder}|${id}`, () => this.runDebt(folder, "pay", ["debt", "pay", id], cx), cx);
+  }
+  saveDebtScore(item, cx) {
+    const draft = this.debtScore, wanted = () => this.debtScore === draft;
+    this.runDebt(draft.folder, "score", ["debt", "score", item.category, item.place, ...DEBT_SCORES.map((k) => String(draft[k]))], cx,
+      { wanted, done: () => { if (wanted()) this.debtScore = null; } });
+  }
+  resumeDebtScan(folder, cx) { this.runDebt(folder, "resume", ["debt", "scan", "--resume"], cx); }
+  cancelDebtScan(folder, id, cx) {
+    this.confirmDebt(`cancel|${folder}|${id}`, () => this.runDebt(folder, "cancel", ["debt", "scan", "--cancel"], cx), cx);
+  }
+  // Shows the debt worker: through aq when it offers that for the agent (decision 410), else its pane here.
+  showDebtWorker(folder, terminal, cx) {
+    const agent = this.projects[folder]?.data?.agents?.find((a) => a.terminal === terminal && a.state === "running");
+    if (agent?.terminal_actions?.some((c) => c.choice === "show" && c.available)) this.chooseAgent(folder, "show", agent.id, cx);
+    else this.goTerminal(terminal);
+  }
+
+  // The scan form starts with the agent a scan would take, and with its model and effort. `path` "" is the repository.
+  openDebtForm(folder, path, cx) {
+    const agents = this.debts[folder]?.scans?.agents ?? [];
+    this.debtForm = { folder, whole: !path, plan: null, wanted: null };
+    this.debtPath.set_value(path);
+    this.setDebtAgent(agents.find((a) => a.chosen) ?? agents[0], cx);
+  }
+  // Another agent brings its own model and effort.
+  setDebtAgent(agent, cx) {
+    this.debtModel.set_value(agent?.model ?? "");
+    this.setDebtForm({ agent: agent?.agent ?? "", effort: agent?.effort ?? "" }, cx);
+  }
+  setDebtForm(fields, cx) {
+    Object.assign(this.debtForm, fields);
+    this.dropDebtPlan();
+    cx.notify();
+  }
+  dropDebtPlan() { if (this.debtForm) this.debtForm.plan = this.debtForm.wanted = null; }
+  // Closes the form, and the password box when it is open for the debt: nothing of a closed form is sent.
+  closeDebtForm() {
+    if (this.debtForm && this.ask?.at === "debt") this.closePassword();
+    this.debtForm = null;
+  }
+  debtWanted() {
+    const { whole, agent, effort } = this.debtForm;
+    return { path: whole ? "" : this.debtPath.value().trim(), agent, effort, model: this.debtModel.value().trim() };
+  }
+  // Next: what a start would do. It starts nothing. The answer counts only for the settings it was asked for.
+  previewDebtScan(cx) {
+    const form = this.debtForm;
+    if (!form) return;
+    const asked = this.debtWanted(), errorKey = `${form.folder}|debt`;
+    if (!form.whole && !asked.path) {
+      this.errors[errorKey] = "Name the directory to scan, from the top of the repository.";
+      return cx.notify();
+    }
+    const wanted = () => this.debtForm === form && JSON.stringify(this.debtWanted()) === JSON.stringify(asked);
+    const done = (r) => {
+      const plan = parse(r.stdout)?.confirm;
+      if (!plan) this.errors[errorKey] = "aq gave no plan for the scan";
+      else if (wanted()) Object.assign(form, { plan, wanted: asked });
+    };
+    this.runDebt(form.folder, "scan", [...debtScanArgs(asked), "--preview", "--json", ...debtPathArgs(asked)], cx, { wanted, done });
+  }
+  // Start: exactly the plan that shows.
+  startDebtScan(cx) {
+    const form = this.debtForm, plan = form?.plan;
+    if (!plan) return;
+    const args = [...debtScanArgs(form.wanted), `--confirm=${JSON.stringify(plan)}`, "--json", ...debtPathArgs(form.wanted)];
+    this.runDebt(form.folder, "scan", args, cx,
+      { wanted: () => this.debtForm === form && form.plan === plan, done: () => { if (this.debtForm === form) this.debtForm = null; } });
   }
 
   // The max-hours box shows the project's value; it takes a new one only when
@@ -1479,7 +1668,7 @@ export default class Queue extends View {
     try { localStorage.setItem("queue.mode", mode); } catch {}
     this.dropDone();
     // the load reads the graph, or the completed rows, of the projects now shown
-    if (this.view === "graph" || this.doneOpen) this.reload();
+    if (this.view !== "list" || this.doneOpen) this.reload();
   }
 
   // The admin grant: a user-only button runs at once while this process holds a
@@ -3010,11 +3199,148 @@ export default class Queue extends View {
     };
     const msgs = headP ? messagesOf(hereP.data, this.inbox?.[this.here] ?? null) : null;
 
+    // Decisions 435 to 437: the active debt scan of each shown project, in every view.
+    const debtText = (text, color) => div().whitespace_normal().text_color(color ?? t.muted).child(text);
+    const activeScan = (f) => {
+      const { data, readAt } = this.projects[f], scan = data.debt_scan, stopped = scan.state === "interrupted";
+      const seconds = scan.elapsed_seconds + (readAt ? Math.max(0, Math.floor((Date.now() - readAt) / 1000)) : 0);
+      const acting = this.busy.has(`${f}|debt-cancel`) || this.busy.has(`${f}|debt-resume`), armed = this.debtArmed === `cancel|${f}|${scan.id}`;
+      const at = DEBT_PHASES.indexOf(scan.phase), color = stopped ? t.ansi3 : t.ansi4;
+      const phase = (name, i) => (i < at ? div().text_color(t.ansi2).child(`✓ ${capital(name)}`)
+        : i === at ? div().text_color(color).child(`● ${debtPhase(scan)}`) : div().text_color(t.dim).child(`○ ${capital(name)}`));
+      return v_flex().id(`debt-scan-${f}`).flex_none().mx(8).mt(5).px(8).py(5).gap(2).rounded(6).bg(color + "1f").text_size(11.5).line_height("16px")
+        .child(div().font_semibold().whitespace_normal()
+          .child(`${named(f)}Debt scan ${scan.id} · ${stopped ? "Interrupted" : debtPhase(scan)} · ${fmtDuration(seconds)} · ${debtCost(scan)}`))
+        .child(debtText(`${debtScope(scan.scope)} · ${shortId(scan.commit)}`))
+        .child(h_flex().flex_wrap().gap(6).items_center().child(debtText(debtSettings(scan)))
+          .when(Boolean(scan.terminal), (el) => el.child(link(`debt-worker-${f}`, `${scan.terminal} ↗`, (cx) => this.showDebtWorker(f, scan.terminal, cx)))))
+        .child(h_flex().id(`debt-phases-${f}`).flex_wrap().gap(8).items_center().text_size(10.5).children(DEBT_PHASES.map(phase)))
+        .when(Boolean(scan.problem), (el) => el.child(debtText(scan.problem, t.ansi3)))
+        .child(h_flex().gap(6).items_center()
+          .when(stopped, (el) => el.child(choice(`debt-resume-${f}`, "Resume", !acting, (cx) => this.resumeDebtScan(f, cx), t.accent)))
+          .child(choice(`debt-cancel-${f}`, armed ? "Click again to cancel the scan" : "Cancel", !acting, (cx) => this.cancelDebtScan(f, scan.id, cx), armed ? t.ansi3 : undefined)));
+    };
+    // The scan form. With a plan it says what a start does, and only then offers Start.
+    const debtForm = (f, agents) => {
+      const form = this.debtForm, plan = form.plan, acting = this.busy.has(`${f}|debt-scan`);
+      const efforts = [...new Set([form.effort, ...(agents.find((a) => a.agent === form.agent)?.efforts ?? [])])].filter(Boolean);
+      const field = (label, kids) => h_flex().flex_wrap().gap(4).items_center().child(div().w(48).flex_none().text_color(t.dim).child(label)).children(kids);
+      const input = (state) => Input.new(state).flex_1().min_w(80).h(22).px(6).rounded(5).bg(t.background).text_size(11.5).text_color(t.foreground);
+      return v_flex().id("debt-form").mx(8).gap(4).px(8).py(6).rounded(6).bg(t.raised).text_size(11.5).line_height("16px")
+        .child(field("Scope", [tab("debt-whole", "Entire repository", form.whole, (cx) => this.setDebtForm({ whole: true }, cx)),
+          tab("debt-directory", "Directory", !form.whole, (cx) => this.setDebtForm({ whole: false }, cx)), ...(form.whole ? [] : [input(this.debtPath)])]))
+        .child(field("Agent", agents.map((a) => tab(`debt-agent-${a.agent}`, a.agent, a.agent === form.agent, (cx) => this.setDebtAgent(a, cx)))))
+        .child(field("Model", [input(this.debtModel)]))
+        .child(field("Effort", efforts.map((effort) => tab(`debt-effort-${effort}`, effort, effort === form.effort, (cx) => this.setDebtForm({ effort }, cx)))))
+        .when(Boolean(plan), (el) => el.child(div().id("debt-plan").whitespace_normal().text_color(t.ansi3)
+          .child(`This scans ${plan.scope || "the entire repository"} at commit ${shortId(plan.commit)} and checks ${plan.items} open items again. `
+            + `It runs ${debtSettings(plan)}. Starting it costs money.`)))
+        .child(h_flex().gap(6).items_center()
+          .child(button("debt-form-cancel", "Cancel", () => this.closeDebtForm()))
+          .child(plan ? choice("debt-start", acting ? "Starting…" : "Start", !acting, (cx) => this.startDebtScan(cx), t.accent)
+            : choice("debt-next", acting ? "Reading…" : "Next", !acting, (cx) => this.previewDebtScan(cx), t.accent)));
+    };
+    // What is open: `draw` of its answer, or why there is none.
+    const debtDetail = (draw) => {
+      const detail = this.debtDetail;
+      return !detail ? [debtText("Loading…", t.dim)] : detail.error ? [debtText(detail.error, t.ansi1)] : draw(detail.data);
+    };
+    const debtScoreForm = (info, acting) => v_flex().id("debt-score-form").gap(2)
+      .children(DEBT_SCORES.map((k) => h_flex().gap(2).items_center().child(div().w(48).flex_none().child(capital(k)))
+        .children([1, 2, 3, 4, 5].map((n) => tab(`debt-${k}-${n}`, String(n), this.debtScore[k] === n, () => { this.debtScore[k] = n; })))))
+      .child(h_flex().gap(6).child(choice("debt-score-save", "Save", !acting, (cx) => this.saveDebtScore(info, cx), t.accent))
+        .child(button("debt-score-cancel", "Cancel", () => { this.debtScore = null; })));
+    const debtInfo = (f, info) => {
+      const acting = this.busy.has(`${f}|debt-pay`) || this.busy.has(`${f}|debt-score`), armed = this.debtArmed === `pay|${f}|${info.id}`;
+      const { id, impact, risk, effort } = info;
+      const actions = () => h_flex().gap(6).items_center()
+        .child(button("debt-score", "Score", () => { this.debtScore = { folder: f, id, impact, risk, effort }; }))
+        .child(choice("debt-pay", armed ? `Click again to pay ${id}` : "Pay", !acting, (cx) => this.payDebt(f, id, cx), armed ? t.ansi3 : undefined));
+      const found = (s, i) => [h_flex().flex_wrap().gap(4).items_center().child(link(`debt-evidence-${i}`, s.scan, (cx) => this.pickDebt(f, "scan", s.scan, cx)))
+        .child(debtText(`${capital(s.finding.kind)} · ${shortId(s.commit)}${s.finding.reason ? ` · Recheck: ${s.finding.reason}` : ""}`)),
+      ...s.finding.evidence.map((e) => debtText(debtEvidence(e), t.dim).pl(8))];
+      return [debtText(`${debtScores(info)}${info.corrected ? " · scores corrected by hand" : ""}`), debtText(`Seen in ${info.seen.join(", ") || "-"}`, t.dim),
+        ...(info.state === "paid" ? [] : [this.debtScore ? debtScoreForm(info, acting) : actions()]),
+        ...(info.scans.length ? info.scans.flatMap(found) : [debtText("No scan has evidence of it", t.dim)])];
+    };
+    const debtItem = (f, item) => {
+      const key = `${f}|${item.id}`, opened = this.isDebtPick(f, "item", item.id);
+      return v_flex().id(`debt-item-${key}`).px(8).py(4).gap(2).rounded(6).text_size(11.5).line_height("16px").when(opened, (el) => el.bg(t.raised))
+        .child(h_flex().id(`debt-head-${key}`).gap(6).items_center().cursor_pointer().on_click((_e, cx) => this.pickDebt(f, "item", item.id, cx))
+          .child(div().flex_none().text_color(t.dim).child(opened ? "▼" : "▶"))
+          .child(div().flex_none().font_semibold().child(item.id))
+          .child(badge(item.source === "design" ? "design" : item.category))
+          .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(item.place))
+          .child(div().flex_none().child(String(item.priority))))
+        .child(debtText(item.what, t.foreground))
+        .when(opened, (el) => el.children([debtText(item.place), ...debtDetail((info) => debtInfo(f, info))]));
+    };
+    const debtReport = (f, id) => {
+      const title = (text) => div().pt(4).font_semibold().child(text);
+      const part = (name, lines) => (lines.length ? [title(name), ...lines.map((text) => debtText(text))] : []);
+      const finding = (x) => v_flex().gap(1).pl(8).child(debtText(`${x.id || "-"} ${x.category} · ${x.place}`, t.foreground)).child(debtText(x.what))
+        .child(debtText(debtScores(x), t.dim)).when(Boolean(x.recheck), (el) => el.child(debtText(`Recheck: ${x.reason}`, t.ansi3)))
+        .children(x.evidence.map((e) => debtText(debtEvidence(e), t.dim)));
+      const outcome = (kind, found) => (found.length ? [title(capital(kind)), ...found.map(finding)] : []);
+      const draw = (scan) => [
+        debtText([capital(scan.state), debtScope(scan.scope), shortId(scan.commit), fmtTime(scan.started), fmtDuration(scan.elapsed_seconds), debtCost(scan)].join(" · ")),
+        debtText(debtSettings(scan), t.dim),
+        ...(scan.counts ? [debtText(debtCounts(scan), t.foreground)] : []),
+        ...(scan.problem ? [debtText(scan.problem, t.ansi3)] : []),
+        ...(scan.report ? [debtText(`Full report: ${scan.report}`, t.dim)] : []),
+        ...DEBT_OUTCOMES.flatMap((kind) => outcome(kind, scan.findings.filter((x) => x.kind === kind))),
+        ...part("Suggested cleanup", scan.suggestions), ...part("Covered", scan.covered.map((path) => path || ".")),
+        ...part("Not covered", scan.uncovered.map((u) => `${u.path}: ${u.why}`)), ...part("Limits", scan.limits),
+        ...part("Not measured", scan.missing_measurements)];
+      return v_flex().id("debt-report").px(8).py(6).gap(2).rounded(6).bg(t.raised).text_size(11.5).line_height("16px")
+        .child(h_flex().gap(6).items_center().child(div().flex_1().font_semibold().child(`Debt scan ${id}`))
+          .child(button("debt-view", "View debt", (cx) => { this.debtHistory = false; this.pickDebt(f, "scan", id, cx); })))
+        .children(debtDetail(draw));
+    };
+    const debtEnded = (f, scan) => h_flex().id(`debt-history-${scan.id}`).flex_wrap().gap(6).px(8).py(4).items_center().rounded(6).cursor_pointer().text_size(11.5)
+      .hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.pickDebt(f, "scan", scan.id, cx))
+      .child(div().font_semibold().child(scan.id)).child(badge(scan.state, scan.state === "completed" ? t.ansi2 : t.muted))
+      .child(debtText([debtScope(scan.scope), shortId(scan.commit), fmtTime(scan.started), debtCost(scan)].join(" · ")))
+      .when(Boolean(scan.counts), (el) => el.child(debtText(debtCounts(scan))));
+    // The items of the chosen filter under the filters.
+    const debtItems = (f, list) => {
+      const filter = this.debtFilter ?? "all";
+      const items = filter === "paid" ? list.paid : list.items.filter((i) => filter === "all" || (i.source === "design") === (filter === "design"));
+      return [h_flex().id(`debt-filters-${f}`).px(4).gap(2).items_center().text_size(11.5)
+        .children(DEBT_FILTERS.map(([k, label]) => tab(`debt-filter-${k}`, label, filter === k, () => { this.debtFilter = k; }))),
+      ...(items.length ? items.map((item) => debtItem(f, item)) : [debtText("No items", t.dim).px(8)])];
+    };
+    const debtLast = (f, last) => v_flex().id(`debt-last-${f}`).px(8).gap(2).text_size(11.5).line_height("16px")
+      .child(h_flex().flex_wrap().gap(6).items_center().child(debtText(`Last scan ${last.id} · ${debtScope(last.scope)} · ${capital(last.state)}`, t.dim))
+        .child(button("debt-last-report", "Report", (cx) => { if (!this.isDebtPick(f, "scan", last.id)) this.pickDebt(f, "scan", last.id, cx); }))
+        .when(!this.projects[f].data.debt_scan, (el) => el.child(button("debt-recheck", "Recheck", (cx) => this.openDebtForm(f, last.scope, cx)))))
+      .when(Boolean(last.counts), (el) => el.child(debtText(debtCounts(last))));
+    // One project in the Debt view: the totals, the form, the last scan, then a report, the history or the items.
+    const debtBlock = (f) => {
+      const { list, scans, error } = this.debts?.[f] ?? {}, failed = this.errors[`${f}|debt`];
+      const idle = Boolean(scans) && !scans.active && !this.projects[f].data.debt_scan, editing = this.debtForm?.folder === f;
+      const report = this.debtPick?.folder === f && this.debtPick.kind === "scan" ? this.debtPick.id : null;
+      const history = () => (scans?.history.length ? scans.history.map((scan) => debtEnded(f, scan)) : [debtText("No scan has ended", t.dim).px(8)]);
+      return v_flex().id(`debt-${f}`).flex_none().gap(4).py(6)
+        .child(h_flex().px(8).gap(6).items_center().child(div().flex_1().font_semibold().child(`${named(f)}Technical debt`))
+          .when(idle && !editing, (el) => el.child(button(`debt-open-form-${f}`, "Scan", (cx) => this.openDebtForm(f, "", cx))))
+          .when(Boolean(scans), (el) => el.child(button(`debt-show-history-${f}`, "History", () => { this.debtHistory = !this.debtHistory; this.debtPick = null; },
+            this.debtHistory ? t.accent : undefined))))
+        .children([error, failed].filter(Boolean).map((text) => debtText(text, t.ansi1).px(8).text_size(11.5)))
+        .when(!list && !error, (el) => el.child(debtText("Loading…", t.dim).px(8)))
+        .when(Boolean(list), (el) => el.child(debtText(`Open ${list.total} · Paid ${list.paid.length} · Priority ${list.priority} / ${list.threshold}`).id(`debt-totals-${f}`).px(8).text_size(11.5)))
+        .when(idle && editing, (el) => el.child(debtForm(f, scans.agents)))
+        .when(Boolean(scans?.history.length), (el) => el.child(debtLast(f, scans.history[0])))
+        .children(report ? [debtReport(f, report)] : this.debtHistory ? history() : list ? debtItems(f, list) : []);
+    };
+    const debtFolders = this.debtFolders(), debtCountsShown = debtFolders.map((f) => this.debts?.[f]?.list?.total).filter((n) => n != null);
+    const debtTab = `Debt${debtCountsShown.length ? ` ${debtCountsShown.reduce((a, n) => a + n, 0)}` : ""}`;
+
     const noQueue = showHere && hereP && !hereP.queue;
     const unstarted = (showHere ? [this.here] : Object.keys(this.projects)).filter((f) => this.projects[f]?.unstarted);
     const graphAt = new Map();
     const graphKids = this.view === "graph" && !noQueue ? graphBlocks(graphAt) : [];
-    const kids = this.view === "graph" ? graphKids : listKids();
+    const kids = this.view === "graph" ? graphKids : this.view === "debt" ? debtFolders.map(debtBlock) : listKids();
     // The set of a session's slot: scrolled to once it is drawn.
     if (this.scrollTo && !noQueue) {
       const i = this.view === "graph" ? graphAt.get(this.scrollTo.graph) ?? -1 : kids.findIndex((el) => marks.get(el) === this.scrollTo.list);
@@ -3114,12 +3440,15 @@ export default class Queue extends View {
       .when(recovering.length > 0, (el) => el.child(recoveriesBox()))
       .when(asked.length > 0 || resolved > 0, (el) => el.child(questionsBox()))
       .when(notices.length > 0, (el) => el.child(noticesBox()))
+      .children(debtFolders.filter((f) => this.projects[f].data.debt_scan).map(activeScan))
+      .child(v_flex().flex_none().pt(4).children(under("debt")))
       .child(h_flex().flex_wrap().min_h(30).gap(2).px(8).pt(5).items_center().text_size(11.5)
         .when(Boolean(this.here), (el) => el.child(tab("here", this.name(this.here), showHere, () => this.setMode("here"))))
         .child(tab("all", "All", !showHere, () => this.setMode("all")))
         .child(div().flex_1())
         .child(tab("view-list", "List", this.view === "list", (cx) => this.setView("list", cx)))
         .child(tab("view-graph", "Graph", this.view === "graph", (cx) => this.setView("graph", cx)))
+        .when(debtFolders.length > 0, (el) => el.child(tab("view-debt", debtTab, this.view === "debt", (cx) => this.setView("debt", cx))))
         .when(this.view === "graph", (el) => el.child(div().id("graph-all").tooltip("Also the tasks that ended more than 24 hours ago, not the archived ones (aq task-set graph --all)").child(tab("graph-all-sw", "All tasks", this.graphAll, (cx) => this.setGraphAll(!this.graphAll, cx))))))
       .when(Boolean(this.session && !this.session.matched && this.here), (el) => el.child(div().id("session-line").flex_none().px(16).pt(4)
         .text_size(11).text_color(t.dim).whitespace_normal().child(`Session on ${this.session.machine}: showing ${this.name(this.here)}`)))
@@ -3131,6 +3460,8 @@ export default class Queue extends View {
           .child(`${this.name(f)}: ${this.projects[f].error}`)))
         .when(this.view === "list" && !noQueue && !rows.length && !doneCount && !errorsShown.length && (shownFolders.length || !unstarted.length), (el) => el.child(div().px(8).py(6).text_size(12).text_color(t.dim)
           .child(shownFolders.length ? "No tasks" : "No pinned project has a queue")))
+        .when(this.view === "debt" && shownFolders.length > 0 && !debtFolders.length && !errorsShown.length, (el) => el.child(div().px(8).py(6).text_size(12).text_color(t.dim)
+          .child("This aq has no debt scans: update aq to use this view.")))
         .children(kids))
       .when(Boolean(this.queueFolder()), (el) => el.child(cardsBlock()).child(roleBlock()))
       .child(footer());
