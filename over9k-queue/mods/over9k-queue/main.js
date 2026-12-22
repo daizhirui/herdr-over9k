@@ -57,8 +57,9 @@
 // 2. The counts of the groups, the tokens used and the lowest free space.
 // 3. Its switches, in the order of the work: auto_ready, auto_impl, auto_decide, auto_merge and
 //    merge_test (turning auto_impl or auto_decide on takes a second click; off takes one), each an
-//    `aq queue set`. A switch is green when on and muted when off. merge_test is greyed out while the
-//    config has no test command; auto_ready and merge_test are hidden with an aq that has no such field.
+//    `aq queue set`. A switch says its name only: it is green when on and muted when off, and its tooltip and
+//    its accessible state say which. merge_test is greyed out while the config has no test command;
+//    auto_ready and merge_test are hidden with an aq that has no such field.
 //    Under them, while a card waits for a task set, one line says how long the next set still waits for
 //    more cards (`project.next_set`, decision 276), counting down on the panel's own redraws.
 // 4. auto_impl's details, always: the max-hours box, so the limit can be set before auto_impl is on;
@@ -1860,8 +1861,17 @@ export default class Queue extends View {
     // A link to a note: the press is seen before the click takes the keyboard off the terminal.
     const noteLink = (id, label, folder, task, kind) => link(id, label, (cx) => this.openNote(folder, task, kind, cx))
       .on_mouse_down("left", () => { this.lastFocus = focusSource(focused()) ?? this.lastFocus; });
-    // An on/off switch of the header: green when on, muted when off (ansi3 while it asks for a second click).
-    const toggle = (id, key, on, fn, armed) => button(id, `${key}: ${on ? "on" : "off"}`, fn, armed ? t.ansi3 : on ? t.ansi2 : t.muted);
+    // An on/off switch of the header: green when on, muted when off (ansi3 while it asks for a second click). It says its
+    // name only (decision 367); a screen reader gets the state from `checked`, the pointer from the tooltip. `greyed`: why
+    // it cannot be turned.
+    const toggle = (id, key, on, fn, { armed, greyed } = {}) => {
+      const color = greyed ? t.dim : armed ? t.ansi3 : on ? t.ansi2 : t.muted;
+      const control = Checkbox.new(id).role("switch").checked(on).disabled(Boolean(greyed)).accessibility_label(key)
+        .h(22).px(8).flex_none().flex().items_center().rounded(5).border_1().border_color(greyed ? t.border : color).text_size(11.5).text_color(color)
+        .when(!greyed, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).focus((s) => s.bg(t.raised)).on_change((_on, cx) => { fn(cx); cx.notify(); }))
+        .child(key);
+      return div().id(`${id}-state`).flex_none().tooltip(`${key} is ${on ? "on" : "off"}${greyed ? `: ${greyed}` : ""}`).child(control);
+    };
     const dot = () => div().flex_none().size(6).rounded(3).bg(t.ansi2); // at work now
     const testColor = (state) => ({ running: t.ansi4, passed: t.ansi2, failed: t.ansi1 }[state] ?? t.muted);
     // An owner is `folder|task or set`.
@@ -2860,6 +2870,7 @@ export default class Queue extends View {
       .filter(([n]) => n > 0).map(([n, label]) => `${n} ${label.toLowerCase()}`);
     const tick = headP?.last_tick?.time ? headP.last_tick : null;
     const goal = goalLine(headP?.goal);
+    const noTest = headP?.merge_test_command_set === false ? "no test command in the config" : "";
     const impl = headP ? autoImplLine(headP) : null;
     const nextSet = headP ? nextSetLine(headP, hereP.readAt) : null;
     // What belongs under a line of the header: its confirms, the password box and a command's error
@@ -2902,13 +2913,12 @@ export default class Queue extends View {
         .when(Boolean(headP), (el) => el.child(h_flex().id("header-switches").flex_wrap().gap(6).px(14).pb(8).items_center()
           .when(headP.auto_ready !== undefined, (el) => el.child(toggle("auto-ready-toggle", "auto_ready", Boolean(headP.auto_ready),
             (cx) => this.toggle(this.here, "auto_ready", Boolean(headP.auto_ready), cx))))
-          .child(toggle("auto-impl-toggle", "auto_impl", Boolean(headP.auto_impl), (cx) => this.toggleAutoImpl(this.here, Boolean(headP.auto_impl), cx), this.autoImplArmed))
-          .child(toggle("auto-decide-toggle", "auto_decide", Boolean(headP.auto_decide), (cx) => this.toggleAutoDecide(this.here, Boolean(headP.auto_decide), cx), this.autoDecideArmed))
+          .child(toggle("auto-impl-toggle", "auto_impl", Boolean(headP.auto_impl), (cx) => this.toggleAutoImpl(this.here, Boolean(headP.auto_impl), cx), { armed: this.autoImplArmed }))
+          .child(toggle("auto-decide-toggle", "auto_decide", Boolean(headP.auto_decide), (cx) => this.toggleAutoDecide(this.here, Boolean(headP.auto_decide), cx), { armed: this.autoDecideArmed }))
           .child(toggle("auto-merge-toggle", "auto_merge", Boolean(headP.auto_merge), (cx) => this.toggle(this.here, "auto_merge", Boolean(headP.auto_merge), cx)))
-          .when(headP.merge_test !== undefined, (el) => el.child(headP.merge_test_command_set === false
-            ? div().id("merge-test-toggle").h(22).px(8).flex_none().flex().items_center().rounded(5).border_1().border_color(t.border)
-              .text_size(11.5).text_color(t.dim).child("merge_test: no test command in the config")
-            : toggle("merge-test-toggle", "merge_test", Boolean(headP.merge_test), (cx) => this.toggle(this.here, "merge_test", Boolean(headP.merge_test), cx))))))
+          .when(headP.merge_test !== undefined, (el) => el.child(toggle("merge-test-toggle", "merge_test", Boolean(headP.merge_test),
+            (cx) => this.toggle(this.here, "merge_test", Boolean(headP.merge_test), cx), { greyed: noTest })))
+          .when(headP.merge_test !== undefined && Boolean(noTest), (el) => el.child(div().text_size(10.5).text_color(t.dim).child(noTest)))))
         .children(under("switch"))
         // The next task set: only the time left is green.
         .when(Boolean(nextSet), (el) => el.child(h_flex().id("header-next-set").flex_wrap().gap(4).px(14).pb(8).items_center().text_size(10.5).text_color(t.dim)
