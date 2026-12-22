@@ -144,7 +144,7 @@ const modules = {
       if (cli[0] === "status") return ok(JSON.stringify(status(project)));
       if (cli[0] === "task" && cli[1] === "ls") return ok(JSON.stringify(taskRows(project)));
       if (cli[0] === "task-set" && cli[1] === "ls") return ok(JSON.stringify({ sets: [] }));
-      if (cli[0] === "report" && cli[1] === "graph") {
+      if (cli[0] === "task-set" && cli[1] === "graph") {
         return ok(JSON.stringify({ rows: [{ id: "t1", title: `${project.name} first`, status: "approved", col: 0, lanes_in: [], lanes_out: [] }] }));
       }
       throw new Error(`Unexpected fake host command: ${command} ${args.join(" ")}`);

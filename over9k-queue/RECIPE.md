@@ -123,8 +123,9 @@ a 10px radius. Colours are theme names.
   badge and a state badge (coloured by state), `test: <state>` when its merge is
   tested (with the green dot while the test runs), the task's repo when it isn't
   the project, and in All the project's name. A held task has a "held" badge
-  (`ansi3`, why in its tooltip) and an archived one an "archived" badge, in the
-  Graph too: with "All tasks" on, an ended task that `aq status --json` does not list.
+  (`ansi3`, why in its tooltip) and an archived one an "archived" badge.
+  The Graph draws no archived task or set, also with "All tasks" on: a line to one is
+  marked "(not shown)" with its id.
 - **An opened row**, on `raised`: the plan changes, the facts that are set (Ready,
   Held with who, when and why, Merge test, Commits as short ids, Workdir, GPUs, Retry
   note, Accepted), its task set when that set has no group of its own, links to the
@@ -271,9 +272,9 @@ Give the panes' block `"size": { "weight": 1 }` too. Opening sets both weights t
   inside a set marks the set, and its own line. Typing moves
   the view to the first match, Enter to the next and after the last to the first again; an
   empty field takes the marks away. A refresh keeps the text.
-- **Cards per day** comes from `aq report stats --json --since 7d`, read when the block
+- **Cards per day** comes from `aq report cards-per-day --json --since 7d`, read when the block
   is opened and, while it is open, with every refresh of the panel.
-- **Usage by role** comes from `aq report usage --by-role --json` (with `--since 24h`
+- **Usage by role** comes from `aq report token-usage --by-role --json` (with `--since 24h`
   for "Last 24 hours" and `--since 7d` for "Last week"), read when the block is opened,
   when the range changes and, while it is open, with every refresh of the panel. The
   cost curve is `cost_curve` of the same answer. With an `aq` that gives no

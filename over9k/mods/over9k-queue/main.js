@@ -126,13 +126,13 @@
 // folder there, deleted when the grant expires or the panel closes. The notes paths
 // aq gives are that machine's; this computer's vault copy is watched and opened.
 // Usage by role (decision 140): a folded block above the footer; open, it reads
-// `aq report usage --by-role --json` for the chosen range (All time, Last 24 hours with `--since 24h`,
+// `aq report token-usage --by-role --json` for the chosen range (All time, Last 24 hours with `--since 24h`,
 // Last week with `--since 7d`). "Show cost curve" adds a line chart of each role's cost and their
 // total over that range (decisions 280 and 281), from the same answer. It has a row per role with
 // its share of the queue's cost at list price and its cost, the share of each vendor in its tooltip
 // (decision 239), and its tokens per model (input, cache write, cache read, output). With an aq that gives no `cost_percent`, the share is of the output tokens and
 // no cost shows. Read only.
-// Task graph (decision 155): a List | Graph switch next to the tabs. Graph runs `aq report graph --json`
+// Task graph (decision 155): a List | Graph switch next to the tabs. Graph runs `aq task-set graph --json`
 // (with `--all` while the "All tasks" switch is on) per shown project and draws each row's
 // `col`, `lanes_in` and `lanes_out` as cells of thin divs (nodes, vertical lines, elbows where a
 // lane merges in or forks out). A row is a node (decision 246): a card in no set, with its id, state,
@@ -172,7 +172,7 @@ const MERGED = ".aq/merged.json"; // the merged config, written by aq once the q
 const viaShell = (name) => `exec "\${SHELL:-/bin/sh}" -c '${name} "$@"' ${name} "$@"`;
 const AQ = viaShell("aq");
 const DISK_WATCH = viaShell("disk_watch");
-const CLI = 5; // the version of aq's commands this panel is written for (`cli` of `aq status --json`, decision 196)
+const CLI = 6; // the version of aq's commands this panel is written for (`cli` of `aq status --json`, decision 196)
 const DESIGN_TERMINAL = "design-terminal";
 const USAGE_TIMEOUT = 300000; // `--usage` runs du over the agent folders
 const PASSWORD_TIMEOUT = 60000; // the password box closes after this long with no input (decision 70)
@@ -186,7 +186,7 @@ const ROLE_COLORS = {
 const EXTRA_COLORS = ["ansi9", "ansi10", "ansi11", "ansi14"];
 const CHART_H = 84; // the height of the cost curve
 const CARDS_SINCE = "7d"; // the days of the cards-per-day chart (decision 193)
-// The parts of a day's bar, from the bottom up: aq report stats' field, the label, and the task
+// The parts of a day's bar, from the bottom up: aq report cards-per-day' field, the label, and the task
 // state whose colour it takes.
 const CARD_PARTS = [
   ["created", "Created", "draft"], ["dispatched", "Dispatched", "proposed"],
@@ -631,7 +631,7 @@ const modelRows = (usage) => Object.entries(usage ?? {}).filter(([, u]) => ["inp
 // A cost in dollars, as the web page writes it.
 const fmtCost = (n) => { const v = Number(n) || 0; return v > 0 && v < 0.005 ? "<$0.01" : `$${v.toFixed(2)}`; };
 const fmtShare = (p) => `${(Number(p) || 0).toFixed(1)}%`;
-// The rows of the usage by role, from `aq report usage --by-role --json`: `percent` is the role's
+// The rows of the usage by role, from `aq report token-usage --by-role --json`: `percent` is the role's
 // share of the cost at list price, `cost` its cost, and `tip` has each vendor's share of it and
 // the models without a price. An aq without `cost_percent` gives the share of the output tokens,
 // no cost (null) and no tip.
@@ -747,7 +747,7 @@ export default class Queue extends View {
     this.projects = {}; // folder -> { queue: bool, unstarted: bool (no MERGED yet), data: aq status --json, herdr, error }
     try { this.view = localStorage.getItem("queue.view") === "graph" ? "graph" : "list"; } catch { this.view = "list"; }
     try { this.graphAll = localStorage.getItem("queue.graphAll") === "1"; } catch { this.graphAll = false; }
-    this.graphs = {}; // folder -> { all, data: aq report graph --json } or { all, error }
+    this.graphs = {}; // folder -> { all, data: aq task-set graph --json } or { all, error }
     this.graphSeq = 0; // a newer read makes an older one's answer stale
     this.loadSeq = 0; // the number of the last status read started
     this.loadedSeq = 0; // the number of the read shown: the answer of an older one is dropped
@@ -781,10 +781,10 @@ export default class Queue extends View {
     this.roleRange = "all"; // its range (ROLE_RANGES)
     this.roleChart = false; // its "Show cost curve" switch
     this.roleScroll = ScrollHandle.new();
-    this.roleUsage = null; // aq report usage --by-role --json: { folder, range, data } or { folder, range, error }
+    this.roleUsage = null; // aq report token-usage --by-role --json: { folder, range, data } or { folder, range, error }
     this.roleSeq = 0; // a newer read makes an older one's answer stale
     this.cardsOpen = false; // the cards-per-day block is open
-    this.cardStats = null; // aq report stats --json: { folder, days } or { folder, error }
+    this.cardStats = null; // aq report cards-per-day --json: { folder, days } or { folder, error }
     this.cardSeq = 0; // a newer read makes an older one's answer stale
     this.clean = {}; // machine -> { list, armed } after the first Clean click
     this.footerMsg = null;
@@ -1253,16 +1253,16 @@ export default class Queue extends View {
     return Object.keys(this.projects).filter((f) => this.projects[f].queue);
   }
 
-  // The task graph of each shown project: `aq report graph --json` (--all with the switch on).
+  // The task graph of each shown project: `aq task-set graph --json` (--all with the switch on).
   // Run on every load while Graph is shown, and on the switches.
   async loadGraph(cx) {
     if (checking()) return;
     const seq = ++this.graphSeq, all = this.graphAll;
     const folders = this.shownFolders().filter((f) => this.projects[f]?.queue);
     const got = await Promise.all(folders.map(async (folder) => {
-      const r = await aq(folder, ["report", "graph", "--json", ...(all ? ["--all"] : [])], { timeout: 30000 }).catch((e) => ({ code: -1, stderr: String(e) }));
+      const r = await aq(folder, ["task-set", "graph", "--json", ...(all ? ["--all"] : [])], { timeout: 30000 }).catch((e) => ({ code: -1, stderr: String(e) }));
       const data = r?.code === 0 ? parse(r.stdout) : null;
-      return [folder, Array.isArray(data?.rows) ? { all, data } : { all, error: errText(r, "aq report graph failed") }];
+      return [folder, Array.isArray(data?.rows) ? { all, data } : { all, error: errText(r, "aq task-set graph failed") }];
     }));
     if (seq !== this.graphSeq) return;
     this.graphs = Object.fromEntries(got);
@@ -1322,7 +1322,7 @@ export default class Queue extends View {
     cx.notify();
   }
 
-  // The usage by role of the project (aq report usage --by-role --json, with the `--since` of the
+  // The usage by role of the project (aq report token-usage --by-role --json, with the `--since` of the
   // range). Run on open, on a change of range, and with each load while open.
   async loadRoleUsage(cx) {
     const folder = this.queueFolder();
@@ -1330,10 +1330,10 @@ export default class Queue extends View {
     const range = this.roleRange;
     const since = ROLE_RANGES.find(([key]) => key === range)[2];
     const seq = ++this.roleSeq;
-    const r = await aq(folder, ["report", "usage", "--by-role", "--json", ...(since ? ["--since", since] : [])], { timeout: 60000 }).catch((e) => ({ code: -1, stderr: String(e) }));
+    const r = await aq(folder, ["report", "token-usage", "--by-role", "--json", ...(since ? ["--since", since] : [])], { timeout: 60000 }).catch((e) => ({ code: -1, stderr: String(e) }));
     if (seq !== this.roleSeq || folder !== this.queueFolder()) return;
     const data = r?.code === 0 ? parse(r.stdout) : null;
-    this.roleUsage = data ? { folder, range, data } : { folder, range, error: errText(r, "aq report usage failed") };
+    this.roleUsage = data ? { folder, range, data } : { folder, range, error: errText(r, "aq report token-usage failed") };
     cx.notify();
   }
 
@@ -1345,16 +1345,16 @@ export default class Queue extends View {
     cx.spawn(async (cx) => this.loadRoleUsage(cx));
   }
 
-  // The project's cards per day over the last 7 days (aq report stats --json --since 7d).
+  // The project's cards per day over the last 7 days (aq report cards-per-day --json --since 7d).
   // Run on open, and with each load while open.
   async loadCardStats(cx) {
     const folder = this.queueFolder();
     if (!folder || checking()) return;
     const seq = ++this.cardSeq;
-    const r = await aq(folder, ["report", "stats", "--json", "--since", CARDS_SINCE], { timeout: 60000 }).catch((e) => ({ code: -1, stderr: String(e) }));
+    const r = await aq(folder, ["report", "cards-per-day", "--json", "--since", CARDS_SINCE], { timeout: 60000 }).catch((e) => ({ code: -1, stderr: String(e) }));
     if (seq !== this.cardSeq) return;
     const days = r?.code === 0 ? parse(r.stdout)?.days : null;
-    this.cardStats = Array.isArray(days) ? { folder, days } : { folder, error: errText(r, "aq report stats failed") };
+    this.cardStats = Array.isArray(days) ? { folder, days } : { folder, error: errText(r, "aq report cards-per-day failed") };
     cx.notify();
   }
 
@@ -2268,7 +2268,7 @@ export default class Queue extends View {
       : section(k, label)));
 
     // Cards per day (decision 193): a folded block above the usage by role; open, it reads
-// `aq report stats --json --since 7d`: a stacked bar per day (created, dispatched, merged, failed or
+// `aq report cards-per-day --json --since 7d`: a stacked bar per day (created, dispatched, merged, failed or
 // dropped, in decision 149's colours) with a legend; a bar's tooltip has each part's count.
 // Read only.
 // Task graph (decision 155). A row is a strip of cells, one per column; a cell is two thin
@@ -2967,7 +2967,7 @@ export default class Queue extends View {
         .child(div().flex_1())
         .child(tab("view-list", "List", this.view === "list", (cx) => this.setView("list", cx)))
         .child(tab("view-graph", "Graph", this.view === "graph", (cx) => this.setView("graph", cx)))
-        .when(this.view === "graph", (el) => el.child(div().id("graph-all").tooltip("Also the tasks that ended more than 24 hours ago and the archived ones (aq report graph --all)").child(tab("graph-all-sw", "All tasks", this.graphAll, (cx) => this.setGraphAll(!this.graphAll, cx))))))
+        .when(this.view === "graph", (el) => el.child(div().id("graph-all").tooltip("Also the tasks that ended more than 24 hours ago, not the archived ones (aq task-set graph --all)").child(tab("graph-all-sw", "All tasks", this.graphAll, (cx) => this.setGraphAll(!this.graphAll, cx))))))
       .when(Boolean(this.session && !this.session.matched && this.here), (el) => el.child(div().id("session-line").flex_none().px(16).pt(4)
         .text_size(11).text_color(t.dim).whitespace_normal().child(`Session on ${this.session.machine}: showing ${this.name(this.here)}`)))
       .when(this.view === "graph" && !noQueue, (el) => el.child(searchBar()))
