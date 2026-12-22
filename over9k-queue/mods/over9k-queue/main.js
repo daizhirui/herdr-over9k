@@ -753,6 +753,8 @@ export default class Queue extends View {
     this.hereLookup = null; // the pending local folder lookup
     this.hereVersion = 0; // changes when a different project takes the header
     this.designPress = null; // source of the current set_design_terminal click
+    // The design sessions offered by that click: { folder, source, version, queue, moved }, or null.
+    this.designChoice = null;
     this.session = null; // the active space on another computer: { machine, matched: a slot has its folder }
     this.openedFor = null; // "machine|project|set" of the set last opened for such a space
     this.scrollTo = null; // that set, for the next frame to scroll to: { list: key, graph: key }
@@ -780,6 +782,7 @@ export default class Queue extends View {
     this.inbox = {}; // folder -> the waiting messages with their texts, while a kind of them is open
     this.inboxSeq = 0; // a newer read of them makes an older one's answer stale
     this.pickedMessages = noPick(null); // the selected ones
+    this.designScroll = ScrollHandle.new(); // where the offered design sessions are scrolled to
     this.inboxScroll = ScrollHandle.new(); // where their box is scrolled to
     this.mergesOpen = false; // the user's inbox shows its merge notices (decision 494)
     this.mergesHistory = false; // with the read ones
@@ -868,10 +871,14 @@ export default class Queue extends View {
   findHere(cx) {
     const f = focused(), s = spaces().find((x) => x.active);
     this.lastFocus = focusSource(f) ?? this.lastFocus;
+    // Another pane was focused while the design sessions were offered: a choice no longer applies.
+    if (this.designChoice && (f?.pane || f?.terminal) && !this.sameDesignSource(this.designSource(f), this.designChoice.source)) {
+      this.designChoice.moved = true;
+    }
     // The keyboard in the note reader is no terminal's: keep the project of the one it came from.
     const note = openNoteState();
     if (note && !focusSource(f) && s?.tabs.some((tab) => tab.active && tab.id === note.prior?.tab)) return;
-    const held = this.ask?.designSource ?? this.designPress?.source;
+    const held = this.ask?.designSource ?? this.designPress?.source ?? this.designChoice?.source;
     const cwd = this.designSource(f)?.cwd ||
       (!f?.pane && !f?.terminal && s?.tabs.some((tab) => tab.active && tab.id === held?.tab) ? held.cwd : f?.cwd);
     if (s?.machine) return this.findThere(s.machine, (cwd || s.folder || "").replace(/\/+$/, ""), cx);
@@ -896,6 +903,7 @@ export default class Queue extends View {
   setHere(here, cx) {
     if (here === this.here) return;
     if (this.ask?.designSource) this.closePassword();
+    this.designChoice = null;
     this.autoImplArmed = false;
     this.autoDecideArmed = false;
     this.goalArmed = false;
@@ -973,19 +981,56 @@ export default class Queue extends View {
     return Object.hasOwn(this.projects[folder]?.data?.project ?? {}, "design_terminal");
   }
 
-  registerDesignTerminal(folder, source, cx) {
-    const version = this.hereVersion;
+  // The design sessions registered in the project's queue, the newest first; null with an aq that pairs none.
+  designCandidates(folder) {
+    const list = this.projects[folder]?.data?.project?.design_candidates;
+    return Array.isArray(list) ? [...list].reverse() : null;
+  }
+
+  // A click on set_design_terminal: a sole session is paired at once, several are offered, and with none the header
+  // says how to register one. An aq that pairs none gets the address alone.
+  pressDesignTerminal(folder, source, cx) {
+    const candidates = this.designCandidates(folder);
+    this.designChoice = null;
+    if (candidates && candidates.length !== 1) {
+      this.headerMsg = null;
+      if (candidates.length) {
+        this.designChoice = { folder, source, version: this.hereVersion, queue: this.queueId(folder), moved: false };
+      } else {
+        this.headerMsg = "No design session is registered in this queue. Load the design role (/role design) in the pane's agent, then click set_design_terminal again.";
+        this.headerAt = "messages";
+      }
+      return cx.notify();
+    }
+    const press = { folder, source, version: this.hereVersion, queue: this.queueId(folder), moved: false };
+    this.registerDesignTerminal(press, candidates?.[0].code ?? null, cx);
+  }
+
+  chooseDesignSession(code, cx) {
+    const choice = this.designChoice;
+    if (!choice) return;
+    this.designChoice = null;
+    this.registerDesignTerminal(choice, code, cx);
+  }
+
+  // `aq queue design-terminal` for the click `press`, with the session `code` unless it is null. The project, its queue,
+  // the pane and the session are checked again when the command is sent, also after the password.
+  registerDesignTerminal(press, code, cx) {
+    const { folder, source, version, queue } = press;
     const key = `${folder}|${DESIGN_TERMINAL}`;
     this.guard(folder, (cx) => {
       if (version !== this.hereVersion || this.busy.has(key)) return;
       const focus = focused();
-      if (!this.designSupported(folder) || ((focus?.pane || focus?.terminal) && !this.sameDesignSource(this.designSource(focus), source)) ||
-          !this.designTarget(source, folder)) {
+      if (press.moved || this.queueId(folder) !== queue || !this.designSupported(folder) ||
+          ((focus?.pane || focus?.terminal) && !this.sameDesignSource(this.designSource(focus), source)) ||
+          !this.designTarget(source, folder) ||
+          (code !== null && !this.designCandidates(folder)?.some((c) => c.code === code))) {
         this.headerMsg = "The design terminal target changed. Select its pane and try again.";
         this.headerAt = "messages";
         return cx.notify();
       }
-      this.runOption(folder, ["queue", DESIGN_TERMINAL, source.address], cx, "messages", key);
+      const session = code === null ? [] : ["--session", code];
+      this.runOption(folder, ["queue", DESIGN_TERMINAL, source.address, ...session], cx, "messages", key);
     }, cx, "messages");
     if (this.ask?.folder === folder && this.ask.at === "messages") this.ask.designSource = source;
   }
@@ -1720,6 +1765,8 @@ export default class Queue extends View {
       const r = await aqUser(folder, tokenFile, args, { timeout: 60000 }).catch((e) => ({ code: -1, stderr: String(e) }));
       if (key) {
         this.busy.delete(key);
+        // aq no longer takes the grant: the next click asks for the password again
+        if (r?.code !== 0 && /needs an admin grant/.test(r?.stderr ?? "")) this.grants.delete(machineOf(folder));
         if (r?.code === 0 && this.here === folder) this.reload();
         if (r?.code === 0 || version !== this.hereVersion) return cx.notify();
       }
@@ -2884,7 +2931,8 @@ export default class Queue extends View {
       };
       const supported = this.designSupported(folder);
       const focus = focused();
-      const source = focus?.pane || focus?.terminal ? this.designSource(focus) : this.designPress?.source;
+      const choosing = this.designChoice?.folder === folder ? this.designChoice : null;
+      const source = focus?.pane || focus?.terminal ? this.designSource(focus) : this.designPress?.source ?? choosing?.source;
       const target = this.designTarget(source, folder);
       const busy = this.busy.has(`${folder}|${DESIGN_TERMINAL}`);
       const enabled = supported && Boolean(target) && !busy && !this.ask;
@@ -2905,18 +2953,34 @@ export default class Queue extends View {
             this.designPress = null;
             if (press?.folder === folder && this.sameDesignSource(press.source, target) &&
                 !this.ask && !this.busy.has(`${folder}|${DESIGN_TERMINAL}`)) {
-              this.registerDesignTerminal(folder, press.source, cx);
+              this.pressDesignTerminal(folder, press.source, cx);
             }
             cx.notify();
           }))
         .child(`set_design_terminal · ${target?.address ?? "no target"}`);
       const registered = supported ? this.projects[folder].data.project.design_terminal || "unset" : "unsupported by aq";
+      const candidates = this.designCandidates(folder);
+      const paired = candidates?.find((c) => c.selected);
+      // which session takes the messages, else how to pair one; with no design terminal, the sole session a click pairs
+      const pairing = !candidates ? null
+        : paired ? `paired: ${paired.code} ${paired.agent}`
+          : this.projects[folder].data.project.design_terminal ? "not paired, so no session takes messages: select its pane and click set_design_terminal"
+            : candidates.length === 1 ? `a click pairs ${candidates[0].code} ${candidates[0].agent}` : null;
+      const choices = choosing && v_flex().id("design-candidates").flex_none().max_h(160).overflow_y_scroll().track_scroll(this.designScroll)
+        .px(8).py(6).gap(4).rounded(6).bg(t.raised).text_size(11.5)
+        .child(h_flex().gap(6).items_center()
+          .child(div().flex_1().text_color(t.dim).child(`pair ${choosing.source.address} with`))
+          .child(button("design-cancel", "Cancel", () => { this.designChoice = null; })))
+        .children((candidates ?? []).map((c) => button(`design-candidate-${c.code}`,
+          `${c.code} · ${c.agent} · registered ${fmtTime(c.registered)}${c.selected ? " · paired" : ""}`,
+          (cx) => this.chooseDesignSession(c.code, cx), t.accent)));
       return v_flex().px(14).pb(8).gap(6)
         .child(h_flex().id("messages-line").flex_wrap().gap(4).items_center().text_size(11.5)
           .when(Boolean(msgs), (el) => el.child(toggle("auto-messages-toggle", "auto_messages", on, (cx) => this.setOption(folder, ["queue", "set", "auto_messages", on ? "off" : "on"], cx, "messages"))))
           .when(asks !== undefined, (el) => el.child(toggle("ask-user-toggle", "ask_user", Boolean(asks), (cx) => this.setOption(folder, ["queue", "set", "ask_user", asks ? "off" : "on"], cx, "messages"))))
           .child(setDesign)
           .child(div().text_size(10.5).text_color(t.dim).child(`registered: ${registered}`))
+          .when(Boolean(pairing), (el) => el.child(div().id("design-pairing").text_size(10.5).text_color(t.dim).child(pairing)))
           .when(Boolean(msgs), (el) => el
           .child(div().pr(2).text_size(10.5).text_color(t.dim).child(`messages for design ${msgs.count}`))
           .child(div().id("messages-sent").text_size(10.5).text_color(t.dim).child(`sent, awaiting receipt: ${msgs.sent}`))
@@ -2926,6 +2990,7 @@ export default class Queue extends View {
           })))
           .child(act("send", "Send all", t.accent))
           .child(act("dismiss", "Dismiss all"))))
+        .when(Boolean(choices), (el) => el.child(choices))
         // overflow_y_scroll and flex_none, as in noticesBox: the box keeps its height and scrolls by itself
         .when(opened.length > 0, (el) => el.child(v_flex().id("messages-texts").flex_none().max_h(240).overflow_y_scroll().track_scroll(this.inboxScroll).px(8).py(6).gap(6).rounded(6).bg(t.raised)
           .text_size(11.5).line_height("16px")
