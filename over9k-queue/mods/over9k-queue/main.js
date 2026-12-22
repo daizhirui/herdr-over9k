@@ -75,6 +75,10 @@
 //    Select all shown, Clear, and Send selected and Dismiss selected (the same commands with `--id`, decision 366). The
 //    selection is of this project alone and never grows by itself; a line says when messages left it because they were
 //    sent, dismissed or delivered in another way.
+//    Under it is the user's own inbox (decision 494; hidden with an aq that has none): how many automatic merges are
+//    unread (`messages.unread_merges`). A click opens the list (`aq messages inbox --user --json`), with History the read
+//    ones too (`--all`). Opening it marks nothing: Mark as read (`--mark-read <id>`) and Mark all as read
+//    (`--mark-all-read <id>`, the newest one shown) do.
 //    The confirms, the password box and a command's error output stand each under the line it belongs
 //    to. Then the queue's goal: its text, its state (with why it is paused), how often design is
 //    reminded and when it last was, or "not set". Its buttons, as on the web page: Set with none;
@@ -524,6 +528,8 @@ function goalArgs(text, minutes) {
 }
 // The aq command of "send" or "dismiss": of the messages `ids`, or of every waiting one with null.
 const messageArgs = (action, ids) => ["messages", "inbox", `--${action}`, ...(ids ?? []).flatMap((id) => ["--id", String(id)])];
+// The aq command that marks the merge notice `id` read, or with `all` every one up to it (decision 494).
+const markReadArgs = (id, all) => ["messages", "inbox", "--user", all ? "--mark-all-read" : "--mark-read", String(id)];
 // The selected messages (decision 366): ids of the queue in `folder` alone. `acted`: the ones the user's own command that runs
 // is about. `gone`: how many left the selection without the user.
 const noPick = (folder) => ({ folder, ids: new Set(), acted: new Set(), gone: 0 });
@@ -769,6 +775,11 @@ export default class Queue extends View {
     this.inboxSeq = 0; // a newer read of them makes an older one's answer stale
     this.pickedMessages = noPick(null); // the selected ones
     this.inboxScroll = ScrollHandle.new(); // where their box is scrolled to
+    this.mergesOpen = false; // the user's inbox shows its merge notices (decision 494)
+    this.mergesHistory = false; // with the read ones
+    this.merges = {}; // folder -> { rows, error } of `aq messages inbox --user --json`; only while the inbox is open
+    this.mergesSeq = 0; // folding, another project or a newer read makes an older one's answer stale
+    this.mergesScroll = ScrollHandle.new(); // where their box is scrolled to
     this.answered = {}; // folder -> the answered questions of the last day, while they show
     this.errors = {}; // "folder|id" -> a failed command's error output
     this.warnings = {}; // "folder|id" -> the warnings of a Mark ready that aq accepted (decision 439)
@@ -888,6 +899,7 @@ export default class Queue extends View {
     this.hereVersion++;
     this.pickedMessages = noPick(here);
     this.inboxScroll.scroll_to_item(0);
+    this.dropMerges();
     this.dropDone();
     if (here) try { localStorage.setItem("queue.here", here); } catch {}
     this.reload();
@@ -1063,6 +1075,7 @@ export default class Queue extends View {
     if (this.cardsOpen) cx.spawn(async (cx) => this.loadCardStats(cx));
     if (this.doneOpen) cx.spawn(async (cx) => this.loadDone(cx));
     if (this.openKinds.size || this.pickedMessages.ids.size) cx.spawn(async (cx) => this.loadInbox(cx));
+    if (this.mergesOpen) cx.spawn(async (cx) => this.loadMerges(cx));
     if (this.answeredOpen) cx.spawn(async (cx) => this.loadAnswered(cx));
     if (this.view === "graph") await this.loadGraph(cx);
   }
@@ -1158,6 +1171,51 @@ export default class Queue extends View {
           }
           await this.load(cx);
           await this.loadInbox(cx);
+        } finally {
+          this.busy.delete(key);
+          cx.notify();
+        }
+      });
+      cx.notify();
+    }, cx, "messages");
+  }
+  // --- the user's inbox (decision 494) ---
+  dropMerges() {
+    this.mergesSeq++;
+    this.merges = {};
+    this.mergesScroll.scroll_to_item(0);
+  }
+  // The inbox is opened or folded, or its history is shown or not: what was read before that is of another list.
+  showMerges(open, history, cx) {
+    this.mergesOpen = open;
+    this.mergesHistory = history;
+    this.dropMerges();
+    cx.spawn(async (cx) => this.loadMerges(cx));
+    cx.notify();
+  }
+  async loadMerges(cx) {
+    const folder = this.here;
+    if (!this.mergesOpen || checking() || this.projects[folder]?.data?.messages?.unread_merges === undefined) return;
+    const seq = ++this.mergesSeq;
+    const { data, error } = await this.readJson(folder, ["messages", "inbox", "--user", ...(this.mergesHistory ? ["--all"] : []), "--json"]);
+    if (seq !== this.mergesSeq) return;
+    this.merges[folder] = data ? { rows: data } : { rows: this.merges[folder]?.rows, error }; // a read that failed leaves the rows of before
+    cx.notify();
+  }
+  // Marks the notice `id` read, or with `all` every one up to it. One at a time in a project: its buttons are off until the
+  // notices are read again.
+  markMergesRead(folder, id, all, cx) {
+    const key = `${folder}|merges`;
+    this.guard(folder, (cx) => {
+      if (this.busy.has(key)) return;
+      this.headerMsg = null;
+      this.busy.add(key);
+      cx.spawn(async (cx) => {
+        try {
+          const r = await aqUser(folder, this.grantOf(folder).file, markReadArgs(id, all), { timeout: 60000 }).catch((e) => ({ code: -1, stderr: String(e) }));
+          if (r?.code !== 0 && this.here === folder) { this.headerMsg = errText(r, "aq messages inbox --user failed"); this.headerAt = "messages"; }
+          await this.load(cx);
+          await this.loadMerges(cx);
         } finally {
           this.busy.delete(key);
           cx.notify();
@@ -2766,15 +2824,37 @@ export default class Queue extends View {
             .child(button("goal-save", "Save", (cx) => this.saveGoal(cx), t.accent))
             .child(button("goal-form-cancel", "Cancel", (cx) => this.closeGoalForm(cx))))));
     };
+    // A button, or while it is not `enabled` its greyed label, which does nothing.
+    const choice = (id, label, enabled, fn, color) => (enabled ? button(id, label, fn, color)
+      : div().id(id).h(22).px(8).flex_none().flex().items_center().rounded(5).border_1()
+        .border_color(t.border).text_size(11.5).text_color(t.dim).child(label));
+    // Decision 494: the user's inbox, `unread` automatic merges, folded until a click.
+    const mergesBlock = (folder, unread) => {
+      const { rows, error } = this.merges[folder] ?? {}, acting = this.busy.has(`${folder}|merges`);
+      const newest = Math.max(0, ...(rows ?? []).filter((m) => !m.read_at).map((m) => m.id));
+      const notice = (m) => v_flex().id(`merge-notice-${m.id}`).gap(1)
+        .child(h_flex().flex_wrap().gap(6).items_center().text_size(10.5).text_color(t.dim)
+          .child(div().child(`#${m.id} · ${m.time} · ${m.set_id} · ${m.merge.branch} · ${m.merge.commit}`))
+          .child(m.read_at ? div().child(`read ${m.read_at}`)
+            : choice(`merges-read-${m.id}`, "Mark as read", !acting, (cx) => this.markMergesRead(folder, m.id, false, cx))))
+        .children(m.merge.cards.map((c) => div().text_color(t.foreground).whitespace_normal().child(`${c.task_id} ${c.title}`)));
+      return v_flex().id("user-inbox").px(14).pb(8).gap(6)
+        .child(h_flex().flex_wrap().gap(4).items_center().text_size(11.5)
+          .child(tab("merges", `your inbox: automatic merges · ${unread} unread`, this.mergesOpen, (cx) => this.showMerges(!this.mergesOpen, false, cx)))
+          .when(this.mergesOpen, (el) => el
+            .child(tab("merges-history", "History", this.mergesHistory, (cx) => this.showMerges(true, !this.mergesHistory, cx)))
+            .child(choice("merges-read-all", "Mark all as read", newest > 0 && !acting, (cx) => this.markMergesRead(folder, newest, true, cx), t.accent))))
+        .when(this.mergesOpen && Boolean(error), (el) => el.child(div().id("merges-error").text_size(11.5).text_color(t.ansi1).whitespace_normal().child(error)))
+        .when(this.mergesOpen && !(error && !rows), (el) => el.child(v_flex().id("merges-list").flex_none().max_h(240).overflow_y_scroll().track_scroll(this.mergesScroll)
+          .px(8).py(6).gap(6).rounded(6).bg(t.raised).text_size(11.5).line_height("16px")
+          .children(rows?.length ? rows.map(notice) : [div().text_color(t.dim).child(!rows ? "Loading…" : this.mergesHistory ? "No automatic merges" : "No unread merges")])));
+    };
     // Decision 213: the auto_messages switch and the messages for design that wait, a line of the header. `asks`: whether
     // ask_user is on, undefined with an older aq.
     const messagesBlock = (folder, msgs, on, asks) => {
       const isOpen = (kind) => this.openKinds.has(`${folder}|${kind}`);
       // with no message there is nothing to send or dismiss: the button is greyed out and does nothing
       const acting = this.busy.has(`${folder}|messages`);
-      const choice = (id, label, enabled, fn, color) => (enabled ? button(id, label, fn, color)
-        : div().id(id).h(22).px(8).flex_none().flex().items_center().rounded(5).border_1()
-          .border_color(t.border).text_size(11.5).text_color(t.dim).child(label));
       const act = (action, label, color) => choice(`messages-${action}`, label, msgs.count > 0 && !acting,
         (cx) => this.actOnMessages(folder, action, null, cx), color);
       const opened = msgs?.kinds.filter(([kind]) => isOpen(kind)) ?? [];
@@ -2953,6 +3033,7 @@ export default class Queue extends View {
         .children(under("hours"))
         // 5: the auto_messages and ask_user switches and the messages for design.
         .when(Boolean(headP), (el) => el.child(messagesBlock(this.here, msgs, Boolean(headP.auto_messages), headP.ask_user)))
+        .when(hereP?.data?.messages?.unread_merges !== undefined, (el) => el.child(mergesBlock(this.here, hereP.data.messages.unread_merges)))
         .children(under("messages"))
         .children(under(null))
         .when(Boolean(headP), (el) => el.child(goalBlock(this.here, headP.goal, goal)))
